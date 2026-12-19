@@ -26,13 +26,6 @@ vi.mock('../lib/sound', () => ({
   },
 }));
 
-vi.mock('../lib/escrowFlow', () => ({
-  escrowStatus: () => ({ configured: false, escrowAddress: '', message: '' }),
-  getPendingWithdrawal: vi.fn(async () => '0'),
-  withdrawPending: vi.fn(),
-  getTokenDecimals: vi.fn(async () => 6),
-}));
-
 vi.mock('../lib/gameServerClient', () => ({
   gameServerConfigured: () => false,
   loadServerSession: () => null,
@@ -89,7 +82,6 @@ vi.mock('../store/usePulsarStore', () => ({ usePulsarStore: () => ({ ...store })
 
 vi.mock('../components/ConnectWallet', () => ({ ConnectWallet: () => null }));
 vi.mock('../components/PulsarCosmicBackground', () => ({ PulsarCosmicBackground: () => null }));
-vi.mock('../components/FriendChallengeModal', () => ({ FriendChallengeModal: () => null }));
 
 import { HomePage } from '../pages/HomePage';
 import { LegalPage } from '../pages/LegalPage';

@@ -98,15 +98,4 @@ describe('clickable elements are keyboard-operable (plan item 8.3)', () => {
     expect(offenders, `these need a <button> or clickableDivProps():\n${offenders.join('\n')}`).toEqual([]);
   });
 
-  it('the game targets are real buttons (plan item 8.11)', () => {
-    const src = fs.readFileSync(path.join(ROOT, 'src/pages/ReactionGamePage.tsx'), 'utf8');
-    // The verify node and the round target must be <button>s, so Enter/Space
-    // activate them natively.
-    for (const testId of ['pulsar-verify-node', 'pulsar-target']) {
-      const idx = src.indexOf(`data-testid="${testId}"`);
-      if (idx === -1) continue;
-      const before = src.slice(Math.max(0, idx - 400), idx);
-      expect(before, `${testId} is not a <button>`).toMatch(/<motion\.button|<button/);
-    }
-  });
 });

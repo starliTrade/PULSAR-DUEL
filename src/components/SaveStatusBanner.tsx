@@ -21,7 +21,7 @@ export const SaveStatusBanner: React.FC = () => {
     <div
       data-testid="pulsar-save-status"
       role="alert"
-      className="w-full px-4 py-2 flex flex-col gap-1 bg-rose-500/10 border-b border-rose-400/25 text-rose-200"
+      className="w-full px-4 py-2 flex flex-col gap-1 bg-loss/10 border-b border-loss/25 text-loss"
     >
       {failures.map((f) => (
         <div key={`${f.area}-${f.kind}`} className="flex items-start gap-2">
@@ -33,7 +33,7 @@ export const SaveStatusBanner: React.FC = () => {
           <button
             type="button"
             onClick={() => clearSaveFailure(f.area, f.kind)}
-            className="text-[10px] uppercase tracking-wider opacity-70 hover:opacity-100 shrink-0"
+            className="text-micro uppercase tracking-wider opacity-70 hover:opacity-100 shrink-0"
             aria-label={`${t('saveDismiss')} — ${f.area}`}
           >
             {t('saveDismiss')}

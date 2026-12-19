@@ -21,7 +21,7 @@ export const IdentityLockBanner: React.FC = () => {
     <div
       data-testid="pulsar-identity-lock"
       role="status"
-      className="w-full px-4 py-2 flex items-center gap-2 bg-amber-500/10 border-b border-amber-400/20 text-amber-200"
+      className="w-full px-4 py-2 flex items-center gap-2 bg-warn/10 border-b border-warn/20 text-warn"
     >
       <Lock className="w-3.5 h-3.5 shrink-0" />
       <p className="text-[11px] leading-snug">{identityLockedReason}</p>

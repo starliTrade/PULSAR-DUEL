@@ -69,17 +69,17 @@ const ErrorFallback: React.FC<{ message: string; onReload: () => void; onBack: (
 }) => {
   const { t } = useLanguage();
   return (
-        <div className="min-h-screen bg-[#07080a] text-slate-100 flex items-center justify-center p-6 font-sans">
+        <div className="min-h-screen bg-abyss text-ink flex items-center justify-center p-6 font-sans">
           <div className="max-w-sm w-full space-y-4 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center mx-auto">
-              <span className="text-rose-400 text-xl font-bold">!</span>
+            <div className="w-12 h-12 rounded-move bg-loss/10 border border-loss/20 flex items-center justify-center mx-auto">
+              <span className="text-loss text-xl font-bold">!</span>
             </div>
             <div className="space-y-1">
-              <h1 className="text-base font-bold text-white">{t('errorTitle')}</h1>
-              <p className="text-xs text-zinc-400 leading-relaxed">{t('errorBody')}</p>
+              <h1 className="text-base font-bold text-ink">{t('errorTitle')}</h1>
+              <p className="text-xs text-ink-2 leading-relaxed">{t('errorBody')}</p>
             </div>
             {message ? (
-              <p className="text-[10px] font-mono text-zinc-500 break-all">{message}</p>
+              <p className="text-micro font-mono text-ink-3 break-all">{message}</p>
             ) : null}
             <div className="flex flex-col gap-2 pt-2">
               <button

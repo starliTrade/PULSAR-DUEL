@@ -1,18 +1,11 @@
 @import "tailwindcss";
+@import "./styles/tokens.css";
 
 @layer base {
-  :root {
-    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', system-ui, sans-serif;
-    --font-mono: 'JetBrains Mono', 'SF Mono', Consolas, monospace;
-    --font-fa: 'Vazirmatn', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    --font-ar: 'Noto Sans Arabic', 'Vazirmatn', -apple-system, BlinkMacSystemFont, sans-serif;
-    --font-zh: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  }
-
   body {
     font-family: var(--font-sans);
-    background-color: #000000;
-    color: #ededed;
+    background-color: var(--color-void);
+    color: var(--color-ink);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     user-select: none;
@@ -177,58 +170,76 @@
   }
 }
 
-/* Linear & Vercel Ultra-Craft Surface System - Razor-thin & Weightless */
+/* Surface System — token driven (docs/DESIGN-DNA.md §5-6).
+   .linear-card / .linear-card-elevated stay as aliases until the rest of
+   the pages are migrated. */
+.card,
 .linear-card {
-  background: rgba(255, 255, 255, 0.02);
-  border: 1px solid rgba(255, 255, 255, 0.04);
-  border-radius: 14px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-line-1);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color var(--dur-base) var(--ease-out),
+    border-color var(--dur-base) var(--ease-out),
+    box-shadow var(--dur-base) var(--ease-out);
 }
 
+.card:hover,
 .linear-card:hover {
-  background: rgba(255, 255, 255, 0.03);
-  border-color: rgba(255, 255, 255, 0.07);
+  background: var(--color-surface-2);
+  border-color: var(--color-line-2);
 }
 
+.card-elevated,
 .linear-card-elevated {
-  background: rgba(16, 16, 20, 0.75);
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: 16px;
-  box-shadow: 0 16px 36px -8px rgba(0, 0, 0, 0.7);
+  background: color-mix(in srgb, var(--color-surface-2) 88%, transparent);
+  border: 1px solid var(--color-line-2);
+  border-radius: var(--radius-move);
+  box-shadow: var(--shadow-modal);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
 }
 
-/* Linear Top Spotlighting and Background Grid */
+/* Top Spotlighting and Background Grid */
 .bg-linear-spotlight {
-  background: 
+  background:
     radial-gradient(700px circle at 50% -15%, rgba(255, 255, 255, 0.035), transparent 75%),
-    #000000;
+    var(--color-void);
 }
 
 .bg-grid-subtle {
-  background-image: 
-    linear-gradient(to right, rgba(255, 255, 255, 0.015) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.015) 1px, transparent 1px);
+  background-image:
+    linear-gradient(to right, var(--color-line-1) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--color-line-1) 1px, transparent 1px);
   background-size: 24px 24px;
   mask-image: radial-gradient(ellipse 65% 55% at 50% 25%, #000 20%, transparent 100%);
   -webkit-mask-image: radial-gradient(ellipse 65% 55% at 50% 25%, #000 20%, transparent 100%);
 }
 
-/* Tactile Vercel & Linear Button System */
+/* Button System */
+.btn-primary,
+.btn-secondary,
+.btn-danger,
+.btn-ghost {
+  font-weight: 500;
+  font-size: var(--text-body-sm);
+  letter-spacing: -0.01em;
+  border-radius: var(--radius-btn);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    transform var(--dur-instant) var(--ease-out);
+}
+
 .btn-primary {
   background-color: #ffffff;
-  color: #000000;
-  font-weight: 500;
-  font-size: 13px;
-  letter-spacing: -0.01em;
-  border-radius: 10px;
+  color: var(--color-void);
   border: none;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-  transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .btn-primary:hover {
@@ -242,24 +253,40 @@
 }
 
 .btn-secondary {
-  background: rgba(255, 255, 255, 0.03);
-  color: #a1a1aa;
-  font-weight: 500;
-  font-size: 13px;
-  letter-spacing: -0.01em;
-  border: 1px solid rgba(255, 255, 255, 0.04);
-  border-radius: 10px;
-  transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  background: var(--color-surface-2);
+  color: var(--color-ink-2);
+  border: 1px solid var(--color-line-1);
 }
 
 .btn-secondary:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: #ffffff;
-  border-color: rgba(255, 255, 255, 0.08);
+  background: var(--color-surface-3);
+  color: var(--color-ink);
+  border-color: var(--color-line-2);
 }
 
 .btn-secondary:active {
   transform: scale(0.985);
+}
+
+.btn-ghost {
+  background: transparent;
+  color: var(--color-ink-2);
+  border: 1px solid transparent;
+}
+
+.btn-ghost:hover {
+  background: var(--color-surface-2);
+  color: var(--color-ink);
+}
+
+.btn-danger {
+  background: var(--color-loss-soft);
+  color: var(--color-loss);
+  border: 1px solid color-mix(in srgb, var(--color-loss) 35%, transparent);
+}
+
+.btn-danger:hover {
+  background: color-mix(in srgb, var(--color-loss) 22%, transparent);
 }
 
 /* Polar Badge Pill */
@@ -269,11 +296,45 @@
   gap: 6px;
   padding: 3px 10px;
   border-radius: 9999px;
-  font-size: 11px;
+  font-size: var(--text-meta);
   font-weight: 500;
   letter-spacing: -0.01em;
-  background: rgba(255, 255, 255, 0.025);
-  border: 1px solid rgba(255, 255, 255, 0.04);
+  background: var(--color-surface-1);
+  border: 1px solid var(--color-line-1);
+}
+
+/* Glow and energy utilities (DESIGN-DNA §3.5, §6) */
+.glow-brand {
+  box-shadow: var(--glow-brand);
+}
+
+.glow-move {
+  box-shadow: var(--glow-move);
+}
+
+.glow-move-strong {
+  box-shadow: var(--glow-move-strong);
+}
+
+.glow-win {
+  box-shadow: var(--glow-win);
+}
+
+.glow-danger {
+  box-shadow: var(--glow-danger);
+}
+
+.energy-pip {
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 9999px;
+  background: var(--color-energy);
+  box-shadow: var(--glow-brand);
+}
+
+.energy-pip[data-empty="true"] {
+  background: var(--color-energy-empty);
+  box-shadow: none;
 }
 
 .safe-bottom {
@@ -317,6 +378,50 @@ nav,
   display: none;
   width: 0;
   height: 0;
+}
+
+/* ── Duel move cards (DESIGN-DNA §3.4) ───────────────────────────────────────
+   Each move owns a silhouette, not only a colour: Attack is notched, Guard has
+   a double border, Feint is dashed with a ghost outline, Charge breathes.
+   The colour comes from --move-color / --move-glow set inline per card. */
+.move-card {
+  position: relative;
+  overflow: hidden;
+}
+.move-card-attack {
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
+}
+.move-card-guard::after {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border-radius: calc(var(--radius-move) - 5px);
+  border: 1px solid color-mix(in srgb, var(--move-color) 35%, transparent);
+  pointer-events: none;
+}
+.move-card-feint {
+  border-style: dashed;
+}
+.move-card-feint::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px dashed color-mix(in srgb, var(--move-color) 35%, transparent);
+  transform: translate(4px, 4px);
+  pointer-events: none;
+}
+.move-card-charge {
+  animation: charge-breathe 1.4s var(--ease-in-out) infinite;
+}
+@keyframes charge-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0);
+  }
+  50% {
+    box-shadow: 0 0 22px rgba(245, 158, 11, 0.28);
+  }
 }
 
 /* ── Audit 8.12 — prefers-reduced-motion ─────────────────────────────────────

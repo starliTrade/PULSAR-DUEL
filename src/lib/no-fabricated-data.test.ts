@@ -32,16 +32,9 @@ const ROOT = process.cwd();
  * a reason.
  */
 const ALLOWED: Record<string, string> = {
-  'src/lib/antiCheat.ts':
-    'the target spawn position (the anti-photodiode measure), practice bot names, and the practice-mode opponent simulation',
-  'src/components/HeroTextCosmicBackdrop.tsx': 'starfield rendering',
   'src/components/PulsarCosmicBackground.tsx': 'starfield rendering',
-  'src/components/PulsarHeroVisualizer.tsx':
-    'starfield rendering and the reflex test\'s random wait (a reaction test must not be predictable)',
-  'src/pages/ReactionGamePage.tsx':
-    'the calibration target position and the practice-mode target delay',
-  'src/lib/depositLock.ts':
-    'a lease token for the cross-tab deposit lock (audit M-07) — identifiers for mutual exclusion, never a number the player reads as money or a measurement',
+  'src/lib/duelBot.ts':
+    'the training bot picks a random legal move and a random seal delay inside the 5 s window — game behaviour, never a measurement or money value',
 };
 
 /** A name that reads like a measurement or money must never come from random. */

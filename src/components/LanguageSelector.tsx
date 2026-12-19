@@ -137,10 +137,10 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
         type="button"
         className={cn(
           'inline-flex items-center justify-center gap-1 px-1.5 h-5 min-h-[20px] max-h-[20px] rounded transition-all duration-200 cursor-pointer select-none leading-none shrink-0 self-center',
-          'bg-black/90 hover:bg-black border border-white/[0.06] hover:border-white/[0.14]',
-          'shadow-[0_2px_6px_rgba(0,0,0,0.5)] text-zinc-300 hover:text-white group/lang focus:outline-none',
-          'focus-visible:ring-2 focus-visible:ring-sky-500/60',
-          isOpen && 'border-sky-500/40 ring-1 ring-sky-500/20 bg-black text-white'
+          'bg-void/90 hover:bg-void border border-line-1 hover:border-line-3',
+          'shadow-[0_2px_6px_rgba(0,0,0,0.5)] text-ink-2 hover:text-ink group/lang focus:outline-none',
+          'focus-visible:ring-2 focus-visible:ring-pulsar-400/60',
+          isOpen && 'border-pulsar-400/40 ring-1 ring-pulsar-400/20 bg-void text-ink'
         )}
         // Audit 8.6: a popup trigger must announce its state and type.
         aria-haspopup="listbox"
@@ -154,8 +154,8 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
         </span>
         <ChevronDown
           className={cn(
-            'w-2 h-2 text-zinc-400 opacity-60 group-hover/lang:opacity-100 group-hover/lang:text-zinc-200 transition-all shrink-0',
-            isOpen && 'rotate-180 opacity-100 text-sky-400'
+            'w-2 h-2 text-ink-3 opacity-60 group-hover/lang:opacity-100 group-hover/lang:text-ink transition-all shrink-0',
+            isOpen && 'rotate-180 opacity-100 text-pulsar-400'
           )}
         />
       </button>
@@ -168,8 +168,8 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
           role="listbox"
           aria-label={t('selectLanguageLabel')}
           className={cn(
-            'absolute left-0 top-full mt-1.5 w-36 rounded-xl py-1 z-[100] overflow-hidden',
-            'bg-zinc-950/95 backdrop-blur-2xl border border-white/[0.1] shadow-[0_16px_40px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.06)]',
+            'absolute left-0 top-full mt-1.5 w-36 rounded-control py-1 z-[100] overflow-hidden',
+            'bg-surface-1/95 backdrop-blur-2xl border border-line-2 shadow-[0_16px_40px_rgba(0,0,0,0.9),0_0_0_1px_rgba(255,255,255,0.06)]',
             'animate-in fade-in zoom-in-95 duration-150 origin-top-left'
           )}
         >
@@ -187,11 +187,11 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
                   tabIndex={isSelected ? 0 : -1}
                   onClick={() => handleSelect(item.code)}
                   className={cn(
-                    'w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer text-left',
-                    'focus-visible:ring-2 focus-visible:ring-sky-500/60 focus:outline-none',
+                    'w-full flex items-center justify-between px-2.5 py-1.5 rounded-chip text-xs transition-colors cursor-pointer text-left',
+                    'focus-visible:ring-2 focus-visible:ring-pulsar-400/60 focus:outline-none',
                     isSelected
-                      ? 'bg-sky-500/15 text-sky-300 font-semibold border border-sky-500/30'
-                      : 'text-zinc-300 hover:text-white hover:bg-white/[0.05]'
+                      ? 'bg-pulsar-400/15 text-pulsar-300 font-semibold border border-pulsar-400/30'
+                      : 'text-ink-2 hover:text-ink hover:bg-surface-3'
                   )}
                 >
                   <div className="flex items-center gap-2">
@@ -200,7 +200,7 @@ export const LanguageSelector: React.FC<LanguageSelectorProps> = ({
                     </span>
                     <span className="font-medium text-xs tracking-tight">{item.nativeName}</span>
                   </div>
-                  {isSelected && <Check className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />}
+                  {isSelected && <Check className="w-3.5 h-3.5 text-pulsar-400 shrink-0" aria-hidden="true" />}
                 </button>
               );
             })}

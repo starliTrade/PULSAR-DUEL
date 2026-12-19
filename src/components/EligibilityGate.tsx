@@ -88,53 +88,53 @@ export const EligibilityGate: React.FC<EligibilityGateProps> = ({ onProceed }) =
   };
 
   return (
-    <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/95 backdrop-blur-xl">
+    <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-void/95 backdrop-blur-xl">
       <motion.div
         ref={dialogRef}
         {...modalDialogProps(titleId)}
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
-        className="w-full max-w-sm linear-card-elevated p-5 relative border border-sky-500/20"
+        className="w-full max-w-sm card-elevated p-5 relative border border-pulsar-400/20"
       >
-        <div className="w-11 h-11 rounded-2xl bg-sky-500/10 border border-sky-500/25 flex items-center justify-center text-sky-400 mx-auto mb-3">
+        <div className="w-11 h-11 rounded-move bg-pulsar-400/10 border border-pulsar-400/25 flex items-center justify-center text-pulsar-400 mx-auto mb-3">
           <ShieldAlert className="w-5.5 h-5.5" />
         </div>
 
-        <h2 id={titleId} className="text-base font-bold text-white text-center mb-1">{t('eligibilityTitle')}</h2>
-        <p className="text-xs text-zinc-400 text-center mb-4 leading-relaxed">{t('eligibilityIntro')}</p>
+        <h2 id={titleId} className="text-base font-bold text-ink text-center mb-1">{t('eligibilityTitle')}</h2>
+        <p className="text-xs text-ink-2 text-center mb-4 leading-relaxed">{t('eligibilityIntro')}</p>
 
         <div className="space-y-2.5 mb-4">
           <button
             onClick={() => setAgeConfirmed((v) => !v)}
-            className="w-full flex items-start gap-2.5 p-3 rounded-xl bg-zinc-900/70 border border-white/[0.07] text-start cursor-pointer hover:border-white/[0.14] transition-colors"
+            className="w-full flex items-start gap-2.5 p-3 rounded-control bg-surface-2/70 border border-line-1 text-start cursor-pointer hover:border-line-2 transition-colors"
           >
             {ageConfirmed ? (
-              <CheckCircle2 className="w-4.5 h-4.5 text-emerald-400 shrink-0 mt-0.5" />
+              <CheckCircle2 className="w-4.5 h-4.5 text-win shrink-0 mt-0.5" />
             ) : (
-              <div className="w-4.5 h-4.5 rounded-full border-2 border-zinc-600 shrink-0 mt-0.5" />
+              <div className="w-4.5 h-4.5 rounded-full border-2 border-ink-4 shrink-0 mt-0.5" />
             )}
-            <span className="text-xs text-zinc-200 leading-relaxed">{t('eligibilityAge')}</span>
+            <span className="text-xs text-ink-2 leading-relaxed">{t('eligibilityAge')}</span>
           </button>
 
           <button
             onClick={() => setJurisdictionConfirmed((v) => !v)}
-            className="w-full flex items-start gap-2.5 p-3 rounded-xl bg-zinc-900/70 border border-white/[0.07] text-start cursor-pointer hover:border-white/[0.14] transition-colors"
+            className="w-full flex items-start gap-2.5 p-3 rounded-control bg-surface-2/70 border border-line-1 text-start cursor-pointer hover:border-line-2 transition-colors"
           >
             {jurisdictionConfirmed ? (
-              <CheckCircle2 className="w-4.5 h-4.5 text-emerald-400 shrink-0 mt-0.5" />
+              <CheckCircle2 className="w-4.5 h-4.5 text-win shrink-0 mt-0.5" />
             ) : (
-              <div className="w-4.5 h-4.5 rounded-full border-2 border-zinc-600 shrink-0 mt-0.5" />
+              <div className="w-4.5 h-4.5 rounded-full border-2 border-ink-4 shrink-0 mt-0.5" />
             )}
-            <span className="text-xs text-zinc-200 leading-relaxed">{t('eligibilityJurisdiction')}</span>
+            <span className="text-xs text-ink-2 leading-relaxed">{t('eligibilityJurisdiction')}</span>
           </button>
         </div>
 
-        <p className="text-[10px] text-zinc-500 leading-relaxed mb-4">{t('eligibilityTermsRef')}</p>
+        <p className="text-micro text-ink-3 leading-relaxed mb-4">{t('eligibilityTermsRef')}</p>
 
         <div className="flex gap-2">
           <button
             onClick={decline}
-            className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-zinc-900 border border-white/[0.08] text-xs font-semibold text-zinc-400 hover:text-zinc-200 cursor-pointer"
+            className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-control bg-surface-2 border border-line-1 text-xs font-semibold text-ink-2 hover:text-ink cursor-pointer"
           >
             <XCircle className="w-4 h-4" />
             {t('eligibilityDecline')}
@@ -142,7 +142,7 @@ export const EligibilityGate: React.FC<EligibilityGateProps> = ({ onProceed }) =
           <button
             onClick={accept}
             disabled={!ageConfirmed || !jurisdictionConfirmed}
-            className="flex-1 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-30 disabled:cursor-not-allowed text-black text-xs font-bold cursor-pointer transition-colors"
+            className="flex-1 py-2.5 rounded-control bg-pulsar-400 hover:bg-pulsar-300 disabled:opacity-30 disabled:cursor-not-allowed text-void text-xs font-bold cursor-pointer transition-colors"
           >
             {t('eligibilityAccept')}
           </button>

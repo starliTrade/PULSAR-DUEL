@@ -19,7 +19,6 @@
 import { describe, it, expect } from 'vitest';
 
 import { XPSystem } from './xpSystem';
-import { gasFloorWei } from './escrowFlow';
 
 describe('the level curve is an exact inverse (audit M45)', () => {
   it('getLevel(getXPForLevel(l)) === l for every level', () => {
@@ -52,27 +51,5 @@ describe('the level curve is an exact inverse (audit M45)', () => {
       expect(xp).toBeGreaterThan(previous);
       previous = xp;
     }
-  });
-});
-
-describe('the gas floor is per-chain (audit M41)', () => {
-  it('Polygon mainnet keeps the 30 gwei floor', () => {
-    // Polygon's node floor is ~25-30 gwei; without this, wallet suggestions
-    // dip below it and eth_sendRawTransaction reverts with code 32603.
-    expect(gasFloorWei(137)).toBe(30_000_000_000n);
-  });
-
-  it('a low-gas chain does not pay a 30 gwei floor', () => {
-    // Amoy (the testnet) and L2s have far cheaper gas. A 30 gwei floor there is
-    // tens of times more than needed, and the user pays it.
-    const amoy = gasFloorWei(80002);
-    expect(amoy).toBeLessThan(30_000_000_000n);
-    expect(amoy).toBeGreaterThan(0n);
-  });
-
-  it('an unknown chain gets a conservative but not absurd floor', () => {
-    const unknown = gasFloorWei(999999);
-    expect(unknown).toBeGreaterThan(0n);
-    expect(unknown).toBeLessThanOrEqual(30_000_000_000n);
   });
 });

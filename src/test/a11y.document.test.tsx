@@ -88,7 +88,6 @@ describe('the document (plan items 8.1, 8.2)', () => {
     // and Arabic the word order and punctuation would be wrong. Numeric/hex
     // fragments keep an explicit dir — that is where it belongs.
     const files = [
-      'src/pages/ReactionGamePage.tsx',
       'src/pages/ProfilePage.tsx',
       'src/pages/DashboardPage.tsx',
       'src/pages/LobbyPage.tsx',

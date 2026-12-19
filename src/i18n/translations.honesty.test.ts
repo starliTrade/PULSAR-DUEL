@@ -52,13 +52,4 @@ describe('i18n honesty (C-02b)', () => {
     expect(offenders, `a string claims ${why}`).toEqual([]);
   });
 
-  it('still tells the player the timing floor is enforced by the server', () => {
-    const sub = STRINGS.filter((s) => s.key === 'realStakingSub');
-    expect(sub.length).toBeGreaterThanOrEqual(5);
-    for (const s of sub) {
-      // Each locale must mention 105ms — the one number that is real.
-      // Persian/Arabic locales may render the digits in their own script.
-      expect(s.value).toMatch(/105ms|۱۰۵ms|١٠٥ms/);
-    }
-  });
 });

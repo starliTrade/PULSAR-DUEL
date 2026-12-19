@@ -76,12 +76,12 @@ export function ResponsibleGamingCard() {
 
   if (!wallet.connected || !session) {
     return (
-      <div className="linear-card p-4">
+      <div className="card p-4">
         <div className="flex items-center gap-2 mb-2">
-          <Shield className="w-4 h-4 text-emerald-400" />
-          <h3 className="text-sm font-bold text-white">{t('responsibleGaming')}</h3>
+          <Shield className="w-4 h-4 text-win" />
+          <h3 className="text-sm font-bold text-ink">{t('responsibleGaming')}</h3>
         </div>
-        <p className="text-xs text-zinc-400">{t('responsibleGamingConnect')}</p>
+        <p className="text-xs text-ink-2">{t('responsibleGamingConnect')}</p>
       </div>
     );
   }
@@ -92,34 +92,34 @@ export function ResponsibleGamingCard() {
     limits.pendingLimitAt !== null;
 
   return (
-    <div className="linear-card p-4">
+    <div className="card p-4">
       <div className="flex items-center gap-2 mb-3">
-        <Shield className="w-4 h-4 text-emerald-400" />
-        <h3 className="text-sm font-bold text-white">{t('responsibleGaming')}</h3>
+        <Shield className="w-4 h-4 text-win" />
+        <h3 className="text-sm font-bold text-ink">{t('responsibleGaming')}</h3>
       </div>
 
       {limits?.selfExcluded && (
-        <div className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 flex items-start gap-2">
-          <AlertCircle className="w-3.5 h-3.5 text-amber-400 mt-0.5 shrink-0" />
-          <p className="text-[11px] text-amber-200 leading-relaxed">{t('selfExcludedNotice')}</p>
+        <div className="mb-3 rounded-lg border border-warn/30 bg-warn/10 p-2.5 flex items-start gap-2">
+          <AlertCircle className="w-3.5 h-3.5 text-warn mt-0.5 shrink-0" />
+          <p className="text-[11px] text-warn leading-relaxed">{t('selfExcludedNotice')}</p>
         </div>
       )}
       {limits?.coolingOff && (
-        <div className="mb-3 rounded-lg border border-sky-500/30 bg-sky-500/10 p-2.5 flex items-start gap-2">
-          <Clock className="w-3.5 h-3.5 text-sky-400 mt-0.5 shrink-0" />
-          <p className="text-[11px] text-sky-200 leading-relaxed">{t('coolOffNotice')}</p>
+        <div className="mb-3 rounded-lg border border-pulsar-400/30 bg-pulsar-400/10 p-2.5 flex items-start gap-2">
+          <Clock className="w-3.5 h-3.5 text-pulsar-400 mt-0.5 shrink-0" />
+          <p className="text-[11px] text-pulsar-300 leading-relaxed">{t('coolOffNotice')}</p>
         </div>
       )}
 
       {/* Deposit limit */}
       <div className="mb-4">
-        <p className="text-[11px] font-semibold text-zinc-300 mb-1.5">{t('depositLimit')}</p>
-        <p className="text-[10.5px] text-zinc-500 mb-2 leading-relaxed">{t('depositLimitHint')}</p>
+        <p className="text-[11px] font-semibold text-ink-2 mb-1.5">{t('depositLimit')}</p>
+        <p className="text-[10.5px] text-ink-3 mb-2 leading-relaxed">{t('depositLimitHint')}</p>
         <div className="flex flex-wrap gap-1.5">
           <button
             disabled={busy}
             onClick={() => void run(() => setDepositLimit(session, null), t('limitCleared'))}
-            className="px-2.5 py-1.5 rounded-lg text-[11px] border border-white/10 text-zinc-300 hover:bg-white/5 cursor-pointer disabled:opacity-50"
+            className="px-2.5 py-1.5 rounded-lg text-[11px] border border-line-2 text-ink-2 hover:bg-surface-3 cursor-pointer disabled:opacity-50"
           >
             {t('noLimit')}
           </button>
@@ -130,8 +130,8 @@ export function ResponsibleGamingCard() {
               onClick={() => void run(() => setDepositLimit(session, v), t('limitSet'))}
               className={`px-2.5 py-1.5 rounded-lg text-[11px] font-mono border cursor-pointer disabled:opacity-50 ${
                 limits?.depositLimit === v
-                  ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
-                  : 'border-white/10 text-zinc-300 hover:bg-white/5'
+                  ? 'bg-win/15 border-win/60 text-win'
+                  : 'border-line-2 text-ink-2 hover:bg-surface-3'
               }`}
             >
               ${v}
@@ -139,7 +139,7 @@ export function ResponsibleGamingCard() {
           ))}
         </div>
         {raising && (
-          <p className="text-[10.5px] text-amber-300 mt-2">
+          <p className="text-[10.5px] text-warn mt-2">
             {t('limitRaisePending', { limit: String(limits?.pendingLimit) })}
           </p>
         )}
@@ -147,15 +147,15 @@ export function ResponsibleGamingCard() {
 
       {/* Self-exclusion */}
       <div className="mb-3">
-        <p className="text-[11px] font-semibold text-zinc-300 mb-1.5">{t('selfExclusion')}</p>
-        <p className="text-[10.5px] text-zinc-500 mb-2 leading-relaxed">{t('selfExclusionHint')}</p>
+        <p className="text-[11px] font-semibold text-ink-2 mb-1.5">{t('selfExclusion')}</p>
+        <p className="text-[10.5px] text-ink-3 mb-2 leading-relaxed">{t('selfExclusionHint')}</p>
         <div className="flex flex-wrap gap-1.5">
           {EXCLUSION_CHOICES.map((c) => (
             <button
               key={c.seconds}
               disabled={busy}
               onClick={() => void run(() => selfExclude(session, c.seconds), t('selfExcluded'))}
-              className="px-2.5 py-1.5 rounded-lg text-[11px] border border-white/10 text-zinc-300 hover:bg-white/5 cursor-pointer disabled:opacity-50"
+              className="px-2.5 py-1.5 rounded-lg text-[11px] border border-line-2 text-ink-2 hover:bg-surface-3 cursor-pointer disabled:opacity-50"
             >
               {c.label}
             </button>
@@ -167,18 +167,18 @@ export function ResponsibleGamingCard() {
       <button
         disabled={busy}
         onClick={() => void run(() => coolOff(session, 60 * 60), t('coolOffStarted'))}
-        className="w-full py-2 rounded-lg text-[11px] font-semibold border border-white/10 text-zinc-300 hover:bg-white/5 cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5"
+        className="w-full py-2 rounded-lg text-[11px] font-semibold border border-line-2 text-ink-2 hover:bg-surface-3 cursor-pointer disabled:opacity-50 flex items-center justify-center gap-1.5"
       >
         {busy && <Loader2 className="w-3 h-3 animate-spin" />}
         {t('takeAnHourOff')}
       </button>
 
       {notice && (
-        <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="text-[10.5px] text-emerald-400 mt-2">
+        <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="text-[10.5px] text-win mt-2">
           {notice}
         </motion.p>
       )}
-      {error && <p className="text-[10.5px] text-red-400 mt-2">{error}</p>}
+      {error && <p className="text-[10.5px] text-danger mt-2">{error}</p>}
     </div>
   );
 }

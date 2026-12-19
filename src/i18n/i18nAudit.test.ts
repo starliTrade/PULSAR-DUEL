@@ -78,7 +78,7 @@ describe('the numeral policy holds in every language', () => {
     // A guard against over-correcting: `98٪` is correct Persian typography and
     // does not clash with a digit system. If this key ever loses its `٪`, the
     // test above is not the reason to keep it — but nothing else should strip it.
-    expect(translations.fa.platformFee).toContain('٪');
+    expect(translations.fa.toLevel).toContain('٪');
   });
 });
 

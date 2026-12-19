@@ -9,13 +9,7 @@ export default defineConfig(() => {
     // Audit M-20: fills the absolute URL for og:/twitter: metadata at build time.
     plugins: [react(), tailwindcss(), seoMetaPlugin()],
     resolve: {
-      alias: [
-        { find: '@', replacement: path.resolve(__dirname, '.') },
-        { find: /^cross-fetch(\/.*)?$/, replacement: path.resolve(__dirname, 'src/shims/cross-fetch.ts') },
-      ],
-    },
-    optimizeDeps: {
-      exclude: ['cross-fetch'],
+      alias: [{ find: '@', replacement: path.resolve(__dirname, '.') }],
     },
     server: {
         port: 3000,

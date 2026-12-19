@@ -12,7 +12,7 @@ const ConnectWallet = lazy(() =>
   import('./ConnectWallet').then((m) => ({ default: m.ConnectWallet }))
 );
 const WalletSlotFallback = () => (
-  <div className="h-9 w-24 rounded-full bg-white/5 animate-pulse" aria-hidden="true" />
+  <div className="h-9 w-24 rounded-full bg-surface-3 animate-pulse" aria-hidden="true" />
 );
 
 interface AppHeaderProps {
@@ -41,7 +41,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
       style={{ direction: 'ltr' }}
       className={cn(
         'relative z-20 flex items-center justify-between px-4 h-14 min-h-[56px] max-h-[56px] w-full mx-auto',
-        'border-b border-white/[0.06] backdrop-blur-xl bg-black/50 header-strict-ltr select-none',
+        'border-b border-line-1 backdrop-blur-xl bg-void/50 header-strict-ltr select-none',
         maxWidthClass,
         className
       )}
@@ -56,11 +56,11 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
           title={t('titlePulsarArena')}
         >
           {/* Star Icon Box - Original Aesthetic, rounded-xl and glow */}
-          <div className="w-8 h-8 rounded-xl shrink-0 flex items-center justify-center transition-all duration-300 overflow-hidden bg-zinc-950/65 backdrop-blur-2xl border border-white/[0.08] group-hover:border-white/[0.18] shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.06)] relative">
+          <div className="w-8 h-8 rounded-xl shrink-0 flex items-center justify-center transition-all duration-[var(--dur-base)] overflow-hidden bg-surface-1/65 backdrop-blur-2xl border border-line-1 group-hover:border-line-3 shadow-modal shadow-inset-top relative">
             <div
               className="absolute inset-0 opacity-20 pointer-events-none"
               style={{
-                background: 'radial-gradient(circle at 50% 50%, #7dd3fc 0%, transparent 75%)',
+                background: 'radial-gradient(circle at 50% 50%, var(--color-pulsar-300) 0%, transparent 75%)',
               }}
             />
             <PulsarStarIcon size={22} />
@@ -69,7 +69,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
           {/* PULSAR Typography - Protected with absolute fixed metrics */}
           <span
             data-brand-logo="true"
-            className="brand-logo-text text-sm font-bold tracking-tight text-white group-hover:text-zinc-200 transition-colors select-none"
+            className="brand-logo-text text-sm font-bold tracking-tight text-ink group-hover:text-ink-2 transition-colors select-none"
             style={{
               fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', system-ui, sans-serif",
               letterSpacing: '-0.02em',
@@ -83,7 +83,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
         </button>
 
         {/* Clean subtle divider */}
-        <div className="w-px h-3 bg-white/[0.06] mx-0.5 shrink-0 self-center" />
+        <div className="w-px h-3 bg-line-1 mx-0.5 shrink-0 self-center" />
 
         {/* Darker, 2-sizes smaller Language Selector */}
         <LanguageSelector />

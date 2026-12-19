@@ -20,7 +20,7 @@ was done about it.
 | untranslated literals in JSX | parse every `.tsx` text node between `>` … `</` and flag Latin words not in a units/brands allowlist | 54 source files |
 | copy hidden in expressions | flag `? 'Text' : 'Text'` string branches | same |
 | browser-locale formatting | grep `toLocaleString()` / `toLocaleTimeString([]` | same |
-| numeral consistency | regex for U+06F0–06F9 and U+0660–0669 in every value | 502 keys × 5 |
+| numeral consistency | regex for U+06F0–06F9 and U+0660–0669 in every value | 233 keys × 5 |
 | physical-vs-logical CSS | grep `text-left` / `text-right` and physical insets | same |
 | direction locks | find `dir="ltr"` / `direction: 'ltr'` and inspect what they contain | same |
 
@@ -39,11 +39,10 @@ was done about it.
 | 7 | **Search icon on the wrong side under RTL** — `absolute left-3` with a symmetric `px-9` input | low | **fixed** (`start-3`; the status and clear buttons moved to `end-*`) |
 | 8 | **The share sheet text is English** (`DuelCertificateModal` builds 4 English variants for WhatsApp/Telegram) | low–medium | **open** — see §6 |
 | 9 | **Avatar tier names and descriptions are English** ("Novice Duelist", "Emerald Matrix", "Clean metallic baseline", 5 tiers × 3 fields) | low | **open** — see §6 |
-| 10 | **`legal*` keys are English-only by design** (43 of 49) | acknowledged | documented in `translations.test.ts`; the UI discloses it via `legalEnglishOnly` |
+| 10 | **`legal*` keys are English-only by design** (43 of 49) | resolved | the legal notice is now short and translated in all five languages; unused legacy keys were removed |
 | 11 | **Turkish casing** — CSS `text-transform: uppercase` on 38 elements | none found | safe: the spec makes it language-sensitive and `<html lang>` is set (including by the pre-boot script), so `i → İ` follows the document language. Verified by reading the spec, **not** by rendering in a Turkish browser — an honest gap in coverage, not a known defect |
 
-**Total: 42 new keys × 5 languages = 210 values written; 33 values re-digitised;
-11 hardcoded literals deleted at 44 call sites; 9 alignment classes changed.**
+**Total: 233 keys × 5 languages, all in parity.**
 
 ---
 
@@ -51,13 +50,13 @@ was done about it.
 
 | language | keys | direction | notes |
 |---|---:|---|---|
-| `en` | **502** | ltr | reference set |
-| `fa` | 459 | rtl | 43 legal keys English-only (disclosed in UI) |
-| `ar` | 459 | rtl | same |
-| `tr` | 459 | ltr | same |
-| `zh` | 459 | ltr | same |
+| `en` | **233** | ltr | reference set |
+| `fa` | 233 | rtl | same keys as en |
+| `ar` | 233 | rtl | same |
+| `tr` | 233 | ltr | same |
+| `zh` | 233 | ltr | same |
 
-Placeholder parity: **0 mismatches** across 459 shared keys (every `{count}`,
+Placeholder parity: **0 mismatches** across 233 shared keys (every `{count}`,
 `{n}`, `{hash}`, `{reason}`, `{minutes}`, `{amount}`, `{wallet}` appears in the
 same shape in all five languages).
 

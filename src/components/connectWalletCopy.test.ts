@@ -47,9 +47,8 @@ describe('the wallet panel reads the chain from config (audit M34)', () => {
     expect(SRC).not.toMatch(/0xc213/);
   });
 
-  it('reads the chain and token from the config module', () => {
+  it('reads the chain from the config module', () => {
     expect(SRC).toMatch(/CHAIN/);
-    expect(SRC).toMatch(/TOKENS/);
   });
 });
 

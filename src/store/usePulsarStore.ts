@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { WalletState, UserStats, MatchHistoryItem } from '../types';
-import { realWeb3Manager, RealWeb3Manager, UserWalletData, LeaderboardPlayer, ConnectedAccountState } from '../lib/realWeb3';
+import { realWeb3Manager, RealWeb3Manager, UserWalletData, ConnectedAccountState } from '../lib/realWeb3';
 import { EIP6963ProviderDetail } from '../lib/eip6963';
 import { XPSystem, XPSummary } from '../lib/xpSystem';
 import {
@@ -40,7 +40,6 @@ const EMPTY_USER_DATA: UserWalletData = {
 interface PulsarSnapshot {
   account: ConnectedAccountState;
   userData: UserWalletData;
-  leaderboard: LeaderboardPlayer[];
   lastMatchXPSummary: XPSummary | null;
   /** Audit H15b: why a wallet/network switch was refused, if it was. */
   identityLockedReason: string;
@@ -48,7 +47,6 @@ interface PulsarSnapshot {
 
 let account: ConnectedAccountState = { ...realWeb3Manager.getAccount() };
 let userData: UserWalletData = EMPTY_USER_DATA;
-let leaderboard: LeaderboardPlayer[] = [];
 let lastMatchXPSummary: XPSummary | null = null;
 let snapshot: PulsarSnapshot = buildSnapshot();
 let lastLoadedAddress = '';
@@ -58,7 +56,6 @@ function buildSnapshot(): PulsarSnapshot {
   return {
     account,
     userData,
-    leaderboard,
     lastMatchXPSummary,
     // Read straight off the manager: it is the only owner of this state, and
     // copying it into a second variable would be one more thing to keep in
@@ -107,18 +104,7 @@ function bootstrap() {
   if (bootstrapped || typeof window === 'undefined') return;
   bootstrapped = true;
   realWeb3Manager.restoreSession().catch(() => {});
-  realWeb3Manager.fetchGlobalLeaderboard().then((lb) => {
-    if (lb.length > 0) {
-      leaderboard = lb;
-      commit();
-    }
-  });
 }
-
-const setLeaderboard = (lb: LeaderboardPlayer[]) => {
-  leaderboard = lb;
-  commit();
-};
 
 const setUserData = (data: UserWalletData) => {
   userData = data;
@@ -140,7 +126,6 @@ const connectWallet = async (
     setAccountFrom(acc);
     const data = await realWeb3Manager.loadUserDataAsync(acc.address);
     setUserData(data);
-    realWeb3Manager.fetchGlobalLeaderboard().then(setLeaderboard);
     return acc;
   }
   return undefined;
@@ -156,7 +141,6 @@ const connectEIP6963 = async (providerDetail: EIP6963ProviderDetail) => {
     setAccountFrom(acc);
     const data = await realWeb3Manager.loadUserDataAsync(acc.address);
     setUserData(data);
-    realWeb3Manager.fetchGlobalLeaderboard().then(setLeaderboard);
     return acc;
   }
   return undefined;
@@ -168,7 +152,6 @@ const connectWalletConnect = async (onUri?: (uri: string) => void) => {
     setAccountFrom(acc);
     const data = await realWeb3Manager.loadUserDataAsync(acc.address);
     setUserData(data);
-    realWeb3Manager.fetchGlobalLeaderboard().then(setLeaderboard);
     return acc;
   }
   return undefined;
@@ -180,7 +163,6 @@ const connectDirectWallet = async (address: string, providerName?: string) => {
     setAccountFrom(acc);
     const data = await realWeb3Manager.loadUserDataAsync(acc.address);
     setUserData(data);
-    realWeb3Manager.fetchGlobalLeaderboard().then(setLeaderboard);
     return acc;
   }
   return undefined;
@@ -379,24 +361,7 @@ const recordMatch = async (match: MatchHistoryItem): Promise<XPSummary> => {
   await realWeb3Manager.saveUserDataAsync(data);
   setUserData({ ...data });
 
-  // Refresh cloud leaderboard
-  realWeb3Manager.fetchGlobalLeaderboard().then(setLeaderboard);
   return summary;
-};
-
-const depositFunds = async (_amount?: number) => {
-  // P1.16: "deposit" = refresh the REAL on-chain USDT balance. There is no
-  // in-app vault; funds move only through the escrow contract.
-  await realWeb3Manager.refreshBalances();
-};
-
-const withdrawFunds = async (_amount: number) => {
-  // P1.16: removed. The previous implementation silently decremented a
-  // database number — a phantom withdrawal. Real withdrawals are
-  // escrow.withdrawVault()/settleDuel() transactions (see lib/escrowFlow.ts).
-  throw new Error(
-    'Withdrawals happen on-chain via the escrow contract. Connect a wallet and use the escrow withdraw flow.'
-  );
 };
 
 const updatePlayerTag = async (newTag: string): Promise<{ success: boolean; error?: string }> => {
@@ -444,22 +409,6 @@ const updatePlayerTag = async (newTag: string): Promise<{ success: boolean; erro
 
 const checkUsernameAvailability = async (tag: string) => {
   return await realWeb3Manager.checkUsernameAvailability(tag, account.address || undefined);
-};
-
-const updateBenchmarkSpeed = async (speedMs: number) => {
-  if (speedMs <= 0) return;
-  const userAddress = account.connected && account.address ? account.address : 'guest_local_player';
-  const data = await realWeb3Manager.loadUserDataAsync(userAddress);
-  if (data.bestReactionMs === 0 || speedMs < data.bestReactionMs) {
-    data.bestReactionMs = speedMs;
-  }
-  if (data.avgReactionMs === 0) {
-    data.avgReactionMs = speedMs;
-  } else {
-    data.avgReactionMs = Math.round((data.avgReactionMs + speedMs) / 2);
-  }
-  await realWeb3Manager.saveUserDataAsync(data);
-  setUserData({ ...data });
 };
 
 /**
@@ -536,7 +485,6 @@ export function usePulsarStore() {
     rawAccount: state.account,
     stats: statsState,
     history: state.userData.history,
-    leaderboard: state.leaderboard,
     bestReactionMs: state.userData.bestReactionMs,
     avgReactionMs: state.userData.avgReactionMs,
     lastMatchXPSummary: state.lastMatchXPSummary,
@@ -551,10 +499,7 @@ export function usePulsarStore() {
     refreshBalance,
     recordMatch,
     refreshProgression,
-    depositFunds,
-    withdrawFunds,
     updatePlayerTag,
     checkUsernameAvailability,
-    updateBenchmarkSpeed,
   };
 }

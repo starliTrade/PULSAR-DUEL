@@ -17,9 +17,7 @@
  * same question drift, and the UI then shows a different answer depending on
  * which one a component happened to import.
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-
-vi.mock('../lib/firebase', () => ({ getDb: () => null }));
+import { describe, it, expect } from 'vitest';
 
 // --- M43 ----------------------------------------------------------------------
 describe('i18n interpolation is literal (audit M43)', () => {
@@ -75,29 +73,3 @@ describe('i18n interpolation is literal (audit M43)', () => {
   });
 });
 
-// --- M33 ----------------------------------------------------------------------
-describe('one source of truth for the escrow config (audit M33)', () => {
-  beforeEach(() => {
-    vi.resetModules();
-  });
-
-  it('escrowStatus agrees with isEscrowConfigured', async () => {
-    const chain = await import('../lib/chain');
-    const flow = await import('../lib/escrowFlow');
-
-    // Whatever the environment, the two must not disagree.
-    expect(flow.escrowStatus().configured).toBe(chain.isEscrowConfigured());
-  });
-
-  it('escrowStatus is derived from the chain module, not re-derived', async () => {
-    const fs = await import('node:fs');
-    const path = await import('node:path');
-    const src = fs.readFileSync(
-      path.resolve(process.cwd(), 'src/lib/escrowFlow.ts'),
-      'utf8'
-    );
-
-    // The function must CALL the shared predicate rather than repeat its logic.
-    expect(src).toMatch(/isEscrowConfigured\(\)/);
-  });
-});

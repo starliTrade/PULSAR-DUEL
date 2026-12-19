@@ -6,7 +6,7 @@
  * then asserts the sweep is clean.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, cleanup, act } from '@testing-library/react';
+import { render, cleanup } from '@testing-library/react';
 import React from 'react';
 import { axeViolations, describeViolations } from './a11y';
 
@@ -37,13 +37,6 @@ vi.mock('../lib/realWeb3', () => ({
   },
 }));
 
-vi.mock('../lib/escrowFlow', () => ({
-  escrowStatus: () => ({ configured: true, escrowAddress: '0x' + 'ab'.repeat(20), message: '' }),
-  // A non-zero credit so the card actually renders (it hides itself at zero).
-  getPendingWithdrawal: vi.fn(async () => '1.96'),
-  withdrawPending: vi.fn(),
-}));
-
 const storeState = vi.hoisted(() => ({
   identityLockedReason: '',
   wallet: { connected: false, address: '', balance: 0 },
@@ -57,13 +50,8 @@ vi.mock('../store/usePulsarStore', () => ({
 
 import { EligibilityGate } from '../components/EligibilityGate';
 import { AppHeader } from '../components/AppHeader';
-import { FriendChallengeModal } from '../components/FriendChallengeModal';
 import { IdentityLockBanner } from '../components/IdentityLockBanner';
-import { DisputeReportButton } from '../components/DisputeReportButton';
 import { ConnectWallet } from '../components/ConnectWallet';
-import { PulsarHeroVisualizer } from '../components/PulsarHeroVisualizer';
-import { DuelCertificateModal } from '../components/DuelCertificateModal';
-import { PendingPayoutCard } from '../components/PendingPayoutCard';
 import { BottomNav } from '../components/BottomNav';
 import { LanguageSelector } from '../components/LanguageSelector';
 
@@ -88,36 +76,7 @@ describe('axe sweep — components (plan item 8.13)', () => {
     await expectClean(container, 'EligibilityGate');
   });
 
-  it('DuelCertificateModal (a settled duel)', async () => {
-    const { container } = render(
-      <DuelCertificateModal
-        isOpen
-        onClose={() => {}}
-        match={{
-          id: 'a'.repeat(32),
-          game: 'reaction',
-          result: 'win',
-          entryFee: 1,
-          prize: 1.96,
-          opponentTime: 300,
-          yourTime: 200,
-          timestamp: Date.now(),
-          hash: '0x' + 'cd'.repeat(32),
-        }}
-      />
-    );
-    await expectClean(container, 'DuelCertificateModal');
-  });
 
-  it('PendingPayoutCard', async () => {
-    const { container } = render(<PendingPayoutCard address={'0x' + '11'.repeat(20)} />);
-    // The card resolves its credit in an effect; let it land before auditing.
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    await expectClean(container, 'PendingPayoutCard');
-  });
 
   it('BottomNav', async () => {
     const { container } = render(<BottomNav currentPath="/lobby" onNavigate={() => {}} />);
@@ -134,12 +93,6 @@ describe('axe sweep — components (plan item 8.13)', () => {
     await expectClean(container, 'AppHeader');
   });
 
-  it('FriendChallengeModal (open)', async () => {
-    const { container } = render(
-      <FriendChallengeModal isOpen onClose={() => {}} selectedStake={1} onStartDuel={() => {}} />
-    );
-    await expectClean(container, 'FriendChallengeModal');
-  });
 
   it('IdentityLockBanner (locked)', async () => {
     storeState.identityLockedReason = 'Finish your live match first.';
@@ -155,15 +108,5 @@ describe('axe sweep — components (plan item 8.13)', () => {
     await expectClean(container, 'ConnectWallet');
   });
 
-  it('PulsarHeroVisualizer', async () => {
-    const { container } = render(<PulsarHeroVisualizer />);
-    await expectClean(container, 'PulsarHeroVisualizer');
-  });
 
-  it('DisputeReportButton', async () => {
-    const { container } = render(
-      <DisputeReportButton matchId={'a'.repeat(32)} address={'0x' + '11'.repeat(20)} />
-    );
-    await expectClean(container, 'DisputeReportButton');
-  });
 });

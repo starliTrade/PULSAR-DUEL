@@ -12,16 +12,13 @@ import {
   Loader2,
   Copy,
   LogOut,
-  ArrowDownLeft,
   Sparkles,
-  HelpCircle,
   QrCode,
   ShieldCheck,
-  RefreshCw,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { usePulsarStore } from '../store/usePulsarStore';
-import { CHAIN, TOKENS, explorerAddressUrl } from '../lib/chain';
+import { CHAIN, explorerAddressUrl } from '../lib/chain';
 import { sounds } from '../lib/sound';
 import { cn } from '../lib/utils';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -130,16 +127,6 @@ interface WalletItemDefinition {
   subtitle?: string;
 }
 
-// Audit M34: the label and the truncated address are DERIVED, so a testnet
-// build cannot claim to be mainnet.
-const TOKEN_LABEL = CHAIN.chainId === 137 ? 'USDT (Tether USD)' : 'Test USDT';
-
-function shortTokenAddress(): string {
-  const a = TOKENS.USDT;
-  if (!a || a.length < 12) return 'not configured';
-  return `${a.slice(0, 6)}...${a.slice(-4)}`;
-}
-
 export const ConnectWallet: React.FC<ConnectWalletProps> = ({
   compact = false,
   isOpen: controlledIsOpen,
@@ -168,19 +155,9 @@ export const ConnectWallet: React.FC<ConnectWalletProps> = ({
   const [mounted, setMounted] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [copiedAddr, setCopiedAddr] = useState(false);
-  const [showDepositModal, setShowDepositModal] = useState(false);
 
-  // Audit 2026-10-13: the deposit modal is a SECOND dialog, opened from inside
-  // the wallet dialog. It had no role, no trap and no Escape, and
-  // `handleCloseModal` never touched it — so Escape closed the wallet dialog
-  // underneath while the deposit modal stayed on screen, orphaned.
-  const depositDialogRef = useRef<HTMLDivElement>(null);
-  const depositTitleId = useId();
-  useModalA11y(showDepositModal, () => setShowDepositModal(false), depositDialogRef);
-  const [depositStatusMsg, setDepositStatusMsg] = useState<string | null>(null);
   const [connectingWalletId, setConnectingWalletId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [showHelp, setShowHelp] = useState(false);
   const [eip6963Providers, setEip6963Providers] = useState<EIP6963ProviderDetail[]>([]);
   const [activeHandoff, setActiveHandoff] = useState<{
     walletId: string;
@@ -202,10 +179,8 @@ export const ConnectWallet: React.FC<ConnectWalletProps> = ({
     connectEIP6963,
     cancelPendingConnect,
     disconnectWallet,
-    refreshBalance,
   } = usePulsarStore();
 
-  const [isRefreshingBalance, setIsRefreshingBalance] = useState(false);
 
   const wcUriRef = useRef('');
 
@@ -285,8 +260,6 @@ export const ConnectWallet: React.FC<ConnectWalletProps> = ({
     setConnectingWalletId(null);
     setActiveHandoff(null);
     setErrorMessage(null);
-    // Audit 2026-10-13: the nested deposit modal must not outlive its parent.
-    setShowDepositModal(false);
     setIsOpen(false);
   };
   // Audit 8.4: the dialog hook above reads the handler through this ref.
@@ -424,23 +397,6 @@ export const ConnectWallet: React.FC<ConnectWalletProps> = ({
     } finally {
       clearTimeout(pairingTimeout);
       setConnectingWalletId(null);
-    }
-  };
-
-  const handleConfirmDeposit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    sounds.playClick();
-    setIsRefreshingBalance(true);
-    try {
-      await refreshBalance();
-      setDepositStatusMsg('Balance updated from Polygon RPC');
-    } catch {
-      setDepositStatusMsg('Could not fetch balance. Check connection.');
-    } finally {
-      setIsRefreshingBalance(false);
-      setTimeout(() => {
-        setDepositStatusMsg(null);
-      }, 2500);
     }
   };
 
@@ -627,85 +583,6 @@ export const ConnectWallet: React.FC<ConnectWalletProps> = ({
                 </div>
               </div>
 
-              {/* Real Live On-Chain Balance Card */}
-              <div className="my-2.5 p-3 rounded-xl bg-gradient-to-br from-emerald-500/10 via-zinc-900/90 to-zinc-950 border border-emerald-500/25 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
-                <div className="flex items-center justify-between text-[10.5px] text-zinc-400 mb-1">
-                  <span className="font-medium text-zinc-300">{t('cwVaultTitle')}</span>
-                  <button
-                    type="button"
-                    disabled={isRefreshingBalance}
-                    onClick={async () => {
-                      sounds.playClick();
-                      setIsRefreshingBalance(true);
-                      try {
-                        await refreshBalance();
-                      } finally {
-                        setTimeout(() => setIsRefreshingBalance(false), 500);
-                      }
-                    }}
-                    className="text-emerald-400 hover:text-emerald-300 flex items-center gap-1 text-[10px] font-mono cursor-pointer disabled:opacity-50 transition-colors px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20"
-                    title={t('titleRefreshBalance')}
-                  >
-                    <RefreshCw className={cn('w-3 h-3', isRefreshingBalance && 'animate-spin')} />
-                    <span>{isRefreshingBalance ? t('syncing') : t('sync')}</span>
-                  </button>
-                </div>
-                <div className="flex items-baseline justify-between mt-1.5">
-                  <div>
-                    {/* Audit 2026-10-13 — HONESTY: `balanceUnknown` means the
-                        chain read has not succeeded, so `balance` is 0 by
-                        default, not a fact. The two gates respected this flag
-                        and the display did not: a funded player whose RPC was
-                        slow saw "$0.00 USDT" stated as truth. */}
-                    <div className="text-xl font-bold font-mono text-emerald-300 tracking-tight" style={{ fontFamily: "'JetBrains Mono', monospace" }}>
-                      {wallet.balanceUnknown ? (
-                        <span className="text-zinc-400">—</span>
-                      ) : (
-                        <>
-                          ${wallet.balance.toFixed(2)}{' '}
-                          <span className="text-xs font-sans text-emerald-400 font-semibold">USDT</span>
-                        </>
-                      )}
-                    </div>
-                    <div className="text-[10px] font-medium text-zinc-400 mt-0.5 flex items-center gap-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_4px_#34d399]"></span>
-                      <span className="font-mono text-[9.5px]">{t('cwSmartEscrow')}</span>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      sounds.playClick();
-                      setShowDepositModal(true);
-                    }}
-                    className="text-[10.5px] font-semibold text-emerald-300 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 px-2.5 py-1.5 rounded-lg transition-all cursor-pointer flex items-center gap-1 active:scale-95 shadow-[0_2px_8px_rgba(52,211,153,0.2)]"
-                  >
-                    <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>{t('cwDepositQr')}</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Quick Duel Stats Row */}
-              <div className="mb-2.5 grid grid-cols-3 gap-1.5 p-2 rounded-xl bg-white/[0.02] border border-white/[0.06] text-center">
-                <div className="p-1">
-                  <div className="text-[9.5px] text-zinc-400 font-medium">{t('cwDuels')}</div>
-                  <div className="text-xs font-bold font-mono text-zinc-100">{stats.totalMatches || 0}</div>
-                </div>
-                <div className="p-1 border-x border-white/[0.06]">
-                  <div className="text-[9.5px] text-zinc-400 font-medium">{t('cwWinRate')}</div>
-                  <div className="text-xs font-bold font-mono text-emerald-400">
-                    {stats.totalMatches ? Math.round(((stats.wins || 0) / stats.totalMatches) * 100) : 0}%
-                  </div>
-                </div>
-                <div className="p-1">
-                  <div className="text-[9.5px] text-zinc-400 font-medium">{t('cwBestReflex')}</div>
-                  <div className="text-xs font-bold font-mono text-sky-400">
-                    {stats.bestReactionMs ? `${stats.bestReactionMs}ms` : '--'}
-                  </div>
-                </div>
-              </div>
-
               {/* Wallet Address Box */}
               <div className="mb-2.5 p-2 rounded-xl bg-zinc-900/90 border border-white/[0.08] flex items-center justify-between gap-2">
                 <div className="min-w-0 flex-1">
@@ -782,107 +659,7 @@ export const ConnectWallet: React.FC<ConnectWalletProps> = ({
           )}
         </AnimatePresence>
 
-        {/* Receive / Deposit USDT On-Chain Modal */}
-        {showDepositModal &&
-          mounted &&
-          createPortal(
-            <div className="fixed inset-0 z-[999999] flex items-center justify-center p-4">
-              <div
-                className="fixed inset-0 bg-black/80 backdrop-blur-sm"
-                onClick={() => setShowDepositModal(false)}
-              />
-              <motion.div
-                ref={depositDialogRef}
-                {...modalDialogProps(depositTitleId)}
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                className="relative z-10 w-full max-w-sm rounded-2xl bg-zinc-950 border border-emerald-500/30 p-5 shadow-2xl space-y-4 text-start"
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                      <ArrowDownLeft className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <h4 id={depositTitleId} className="text-sm font-bold text-white">
-                        {t('cwReceiveTitle')}
-                      </h4>
-                      <p className="text-[11px] text-zinc-400">{t('cwDepositSubtitle', { chainId: CHAIN.chainId })}</p>
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => setShowDepositModal(false)}
-                    // Audit 2026-10-13: an icon-only button needs a name.
-                    aria-label={t('closeModal')}
-                    className="text-zinc-500 hover:text-white p-1 rounded-lg"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                {/* QR Code */}
-                <div className="flex flex-col items-center justify-center p-3 bg-white rounded-xl shadow-inner mx-auto w-fit">
-                  <QRCodeSVG value={fullAddr} size={150} />
-                </div>
-
-                {/* Address Box */}
-                <div>
-                  <label className="text-[11px] text-zinc-400 block mb-1">{t('cwYourAddress')}</label>
-                  <div className="p-2.5 rounded-xl bg-zinc-900 border border-white/[0.08] flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs text-zinc-200 truncate select-all">{fullAddr}</span>
-                    <button
-                      type="button"
-                      onClick={handleCopyAddress}
-                      className={cn(
-                        'px-2 py-1 rounded-lg border transition-all text-[10.5px] font-mono shrink-0 flex items-center gap-1',
-                        copiedAddr
-                          ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
-                          : 'bg-white/[0.06] hover:bg-white/[0.12] border-white/[0.08] text-white'
-                      )}
-                    >
-                      {copiedAddr ? <CheckCircle2 className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                      <span>{copiedAddr ? 'Copied' : 'Copy'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5 text-[11px] text-zinc-400 bg-white/[0.02] p-2.5 rounded-xl border border-white/[0.05]">
-                  <div className="flex justify-between">
-                    <span>{t('cwNetwork')}</span>
-                    <span className="text-emerald-400 font-semibold font-mono">{CHAIN.name} (Chain {CHAIN.chainId})</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>{t('cwToken')}</span>
-                    <span className="text-zinc-200 font-mono">{TOKEN_LABEL}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span>{t('cwTokenContract')}</span>
-                    <span className="text-zinc-400 font-mono text-[10px]">{shortTokenAddress()}</span>
-                  </div>
-                </div>
-
-                <form onSubmit={handleConfirmDeposit} className="space-y-2">
-                  <button
-                    type="submit"
-                    disabled={isRefreshingBalance}
-                    className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black font-bold text-xs tracking-tight transition-all cursor-pointer shadow-lg shadow-emerald-500/20 active:scale-95 flex items-center justify-center gap-1.5"
-                  >
-                    <RefreshCw className={cn('w-3.5 h-3.5', isRefreshingBalance && 'animate-spin')} />
-                    <span>{isRefreshingBalance ? t('cwCheckingRpc') : t('cwCheckBalance')}</span>
-                  </button>
-
-                  {depositStatusMsg && (
-                    <div className="p-2 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-semibold text-center">
-                      {depositStatusMsg}
-                    </div>
-                  )}
-                </form>
-              </motion.div>
-            </div>,
-            document.body
-          )}
-      </div>
+              </div>
     );
   }
 
@@ -1364,45 +1141,11 @@ export const ConnectWallet: React.FC<ConnectWalletProps> = ({
                       </div>
                     </div>
 
-                  {/* OpenSea-Style Accordion Help */}
-                  <AnimatePresence>
-                    {showHelp && (
-                      <motion.div
-                        initial={{ opacity: 0, height: 0 }}
-                        animate={{ opacity: 1, height: 'auto' }}
-                        exit={{ opacity: 0, height: 0 }}
-                        className="mt-3 p-3 rounded-2xl bg-zinc-900/90 border border-white/[0.08] text-xs text-zinc-300 space-y-2 overflow-hidden shrink-0"
-                      >
-                        <div className="font-semibold text-white flex items-center gap-1.5">
-                          <HelpCircle className="w-3.5 h-3.5 text-sky-400" />
-                          <span>{t('cwWhatIsWallet')}</span>
-                        </div>
-                        <p className="text-[11.5px] text-zinc-400 leading-relaxed">
-                          A wallet lets you log in, authorize duels, and hold your tournament USDT
-                          directly on Polygon without custody by third parties.
-                        </p>
-                        <p className="text-[11.5px] text-zinc-400 leading-relaxed">
-                          On mobile, simply tap your wallet (MetaMask, Trust Wallet, etc.) to issue permission and connect directly.
-                        </p>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-
                   {/* OpenSea-Style Footer */}
                   <div className="mt-4 pt-3.5 border-t border-white/[0.06] text-center space-y-1.5 shrink-0">
                     <p className="text-[11px] text-zinc-500 leading-relaxed max-w-xs mx-auto">
                       {t('cwAgreePrefix')} <a href="/legal" target="_blank" rel="noreferrer" className="text-sky-400/90 hover:text-sky-300 underline">{t('cwTerms')}</a> & <a href="/legal" target="_blank" rel="noreferrer" className="text-sky-400/90 hover:text-sky-300 underline">{t('cwPrivacy')}</a>.
                     </p>
-                    <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
-                      <span>{t('cwNeedHelp')}</span>
-                      <button
-                        type="button"
-                        onClick={() => setShowHelp(!showHelp)}
-                        className="text-sky-400 hover:text-sky-300 hover:underline font-medium cursor-pointer"
-                      >
-                        {showHelp ? t('cwHideGuide') : t('cwLearnWallets')}
-                      </button>
-                    </div>
                   </div>
                 </motion.div>
               </div>

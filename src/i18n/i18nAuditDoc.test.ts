@@ -24,14 +24,11 @@ describe('the i18n audit document matches the code', () => {
     for (const lang of LANGS.filter((l) => l !== 'en')) {
       expect(Object.keys(translations[lang]).length, `${lang} drifted`).toBe(other);
     }
-    expect(DOC).toContain(`| 459 |`);
+    expect(DOC).toContain('| 233 |');
   });
 
-  it('quotes the number of new keys it added', () => {
-    // 502 - 460 = 42. If the dictionary grows again, the sentence that says what
-    // this pass added stops being true and must be updated with it.
-    const added = Object.keys(translations.en).length - 460;
-    expect(DOC).toContain(`**Total: ${added} new keys × 5 languages`);
+  it('quotes the total key set it kept', () => {
+    expect(DOC).toContain('**Total: 233 keys × 5 languages, all in parity.**');
   });
 
   it('the direction locks it says were removed are actually gone', () => {

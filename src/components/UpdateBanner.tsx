@@ -26,7 +26,7 @@ export const UpdateBanner: React.FC = () => {
     <div
       data-testid="pulsar-update-available"
       role="status"
-      className="w-full px-4 py-2 flex items-center gap-2 bg-sky-500/10 border-b border-sky-400/25 text-sky-200"
+      className="w-full px-4 py-2 flex items-center gap-2 bg-pulsar-400/10 border-b border-pulsar-400/25 text-pulsar-300"
     >
       <Download className="w-3.5 h-3.5 shrink-0" />
       <p className="text-[11px] leading-snug flex-1">
@@ -36,7 +36,7 @@ export const UpdateBanner: React.FC = () => {
         <button
           type="button"
           onClick={() => requestUpdate()}
-          className="text-[10px] uppercase tracking-wider px-2 py-1 rounded border border-sky-400/40 hover:bg-sky-400/10 shrink-0"
+          className="text-micro uppercase tracking-wider px-2 py-1 rounded-chip border border-pulsar-400/40 hover:bg-pulsar-400/10 shrink-0"
         >
           {t('updateNow')}
         </button>
