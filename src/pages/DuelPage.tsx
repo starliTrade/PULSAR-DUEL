@@ -27,6 +27,7 @@ import {
   VolumeX,
   RotateCcw,
   Sparkles,
+  Minus,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { usePulsarStore } from '../store/usePulsarStore';
@@ -37,6 +38,7 @@ import type { XPSummary } from '../lib/xpSystem';
 import {
   DUEL_DECISION_MS,
   DUEL_LOW_TIME_MS,
+  DUEL_MAX_ROUNDS,
   DUEL_MOVES,
   DUEL_MOVE_BY_ID,
   DUEL_REVEAL_FREEZE_MS,
@@ -45,6 +47,8 @@ import {
   DUEL_START_ENERGY,
   canAfford,
   duelDecided,
+  duelMatchOver,
+  duelMatchOutcome,
   resolveDuelRound,
   spendEnergy,
   type DuelMoveDef,
@@ -273,7 +277,7 @@ export const DuelPage: React.FC<DuelPageProps> = ({ onNavigate }) => {
   const [rounds, setRounds] = useState<RoundRecord[]>([]);
   const [timeLeftMs, setTimeLeftMs] = useState(DUEL_DECISION_MS);
   const [timeUp, setTimeUp] = useState(false);
-  const [matchOutcome, setMatchOutcome] = useState<'win' | 'loss' | null>(null);
+  const [matchOutcome, setMatchOutcome] = useState<'win' | 'loss' | 'draw' | null>(null);
   const [xpSummary, setXpSummary] = useState<XPSummary | null>(null);
   const [muted, setMuted] = useState(() => sounds.getMuted());
   const [announcement, setAnnouncement] = useState('');
@@ -439,14 +443,21 @@ export const DuelPage: React.FC<DuelPageProps> = ({ onNavigate }) => {
         );
       }
 
-      const decided = duelDecided(nextMyScore, nextBotScore);
+      const roundsPlayed = rounds.length + 1;
+      const matchOver = duelMatchOver(nextMyScore, nextBotScore, roundsPlayed);
       holdTimerRef.current = window.setTimeout(() => {
         holdTimerRef.current = null;
-        if (decided) {
-          const outcome = nextMyScore >= DUEL_ROUNDS_TO_WIN ? 'win' : 'loss';
+        if (matchOver) {
+          const outcome = duelMatchOutcome(nextMyScore, nextBotScore, nextMyEnergy, nextBotEnergy);
           setMatchOutcome(outcome);
           setPhase('match-end');
-          setAnnouncement(outcome === 'win' ? t('duelAriaMatchWon') : t('duelAriaMatchLost'));
+          setAnnouncement(
+            outcome === 'win'
+              ? t('duelAriaMatchWon')
+              : outcome === 'loss'
+                ? t('duelAriaMatchLost')
+                : t('duelDraw')
+          );
           if (outcome === 'win') {
             sounds.playWin();
             try {
@@ -459,8 +470,10 @@ export const DuelPage: React.FC<DuelPageProps> = ({ onNavigate }) => {
             } catch {
               // confetti is decoration; ignore canvas failures
             }
-          } else {
+          } else if (outcome === 'loss') {
             sounds.playLoss();
+          } else {
+            sounds.playTie();
           }
         } else {
           const nextRoundNumber = result.winner === 'tie' ? roundNumber : roundNumber + 1;
@@ -479,7 +492,7 @@ export const DuelPage: React.FC<DuelPageProps> = ({ onNavigate }) => {
     recordMatch({
       id: `duel-${Date.now()}`,
       game: 'Pulsar Duel (Practice)',
-      result: matchOutcome,
+      result: matchOutcome === 'draw' ? 'void' : matchOutcome,
       entryFee: 0,
       prize: 0,
       opponentTime: 0,
@@ -689,17 +702,30 @@ export const DuelPage: React.FC<DuelPageProps> = ({ onNavigate }) => {
                 'w-16 h-16 rounded-full flex items-center justify-center mb-3',
                 matchOutcome === 'win'
                   ? 'bg-win/15 border border-win/30'
-                  : 'bg-loss/15 border border-loss/30'
+                  : matchOutcome === 'loss'
+                    ? 'bg-loss/15 border border-loss/30'
+                    : 'bg-surface-3 border border-line-2'
               )}
             >
               {matchOutcome === 'win' ? (
                 <Trophy className="w-8 h-8 text-win" />
-              ) : (
+              ) : matchOutcome === 'loss' ? (
                 <XCircle className="w-8 h-8 text-loss" />
+              ) : (
+                <Minus className="w-8 h-8 text-tie" />
               )}
             </div>
-            <h1 className={cn('text-h1', matchOutcome === 'win' ? 'text-win' : 'text-loss')}>
-              {matchOutcome === 'win' ? t('duelVictory') : t('duelDefeat')}
+            <h1
+              className={cn(
+                'text-h1',
+                matchOutcome === 'win' ? 'text-win' : matchOutcome === 'loss' ? 'text-loss' : 'text-tie'
+              )}
+            >
+              {matchOutcome === 'win'
+                ? t('duelVictory')
+                : matchOutcome === 'loss'
+                  ? t('duelDefeat')
+                  : t('duelDraw')}
             </h1>
             <p className="text-meta font-mono text-ink-3 mt-1">
               {t('duelFinalScore')}: {myScore} - {botScore}

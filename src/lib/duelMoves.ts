@@ -12,7 +12,9 @@
  *   Charge  (cost 3) beats Attack and Guard
  * Each player starts with 3 energy; energy never refills.
  * First to 2 round wins takes the duel. A tied round is replayed with the
- * spent energy already gone (variant A).
+ * spent energy already gone (variant A). The duel also ends after 12 rounds;
+ * if no one reached 2 wins, the winner is decided by round wins, then by
+ * remaining energy, and a full tie is a Draw.
  */
 
 export type DuelMoveId = 'attack' | 'guard' | 'feint' | 'charge';
@@ -58,6 +60,7 @@ export interface DuelMoveDef {
 
 export const DUEL_START_ENERGY = 3;
 export const DUEL_ROUNDS_TO_WIN = 2;
+export const DUEL_MAX_ROUNDS = 12;
 export const DUEL_DECISION_MS = 5000;
 export const DUEL_LOW_TIME_MS = 2000;
 export const DUEL_REVEAL_FREEZE_MS = 160;
@@ -169,6 +172,30 @@ export function resolveDuelRound(me: DuelMoveId, opponent: DuelMoveId): DuelRoun
 
 export function duelDecided(myScore: number, opponentScore: number): boolean {
   return myScore >= DUEL_ROUNDS_TO_WIN || opponentScore >= DUEL_ROUNDS_TO_WIN;
+}
+
+/** True when the duel is over: someone reached the win target, or the round cap was hit. */
+export function duelMatchOver(myScore: number, opponentScore: number, roundsPlayed: number): boolean {
+  return duelDecided(myScore, opponentScore) || roundsPlayed >= DUEL_MAX_ROUNDS;
+}
+
+/**
+ * Outcome once the duel is over.
+ * Win target first; at the round cap, tie-break by round wins, then remaining
+ * energy. Complete equality (equal wins and equal energy) is a Draw — no
+ * artificial advantage for either side.
+ */
+export function duelMatchOutcome(
+  myScore: number,
+  opponentScore: number,
+  myEnergy: number,
+  opponentEnergy: number
+): 'win' | 'loss' | 'draw' {
+  if (myScore > opponentScore) return 'win';
+  if (opponentScore > myScore) return 'loss';
+  if (myEnergy > opponentEnergy) return 'win';
+  if (opponentEnergy > myEnergy) return 'loss';
+  return 'draw';
 }
 
 /** The side that can win the duel with its next round win, or null. */
