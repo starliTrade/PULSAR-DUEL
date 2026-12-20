@@ -78,7 +78,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({ onNavigate }) => {
         <div className="px-4 py-2 border-y border-line-1 flex items-center justify-between gap-2">
           <span className="flex items-center gap-1.5 text-meta text-ink-2">
             <ShieldCheck className="w-3.5 h-3.5 text-pulsar-400 shrink-0" />
-            {t('adaptiveSentinelAi')}
+            {t('trainingBot')}
           </span>
           <span className="text-meta font-mono text-pulsar-300">{t('zeroRisk')}</span>
         </div>
@@ -99,7 +99,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({ onNavigate }) => {
             </span>
           </button>
           <p data-testid="practice-bot-notice" className="text-meta text-ink-3 mt-2 text-center">
-            {t('freeSparringLabel')}
+            {t('noStakeNotice')}
           </p>
         </div>
       </motion.div>

@@ -1,19 +1,14 @@
 import React from 'react';
 import { cn } from '../lib/utils';
-import { clickableDivProps } from '../lib/a11y';
 
 export type PulsarAvatarTier = 'novice' | 'veteran' | 'master' | 'apex' | 'grandmaster';
 
 export interface PulsarAvatarProps {
   level?: number;
-  xp?: number;
-  tierOverride?: PulsarAvatarTier;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   className?: string;
   showBadge?: boolean;
   glow?: boolean;
-  interactive?: boolean;
-  onClick?: () => void;
 }
 
 const sizeConfig = {
@@ -26,7 +21,7 @@ const sizeConfig = {
 
 /**
  * 5 Refined Pulsar Star Tiers:
- * - Novice (Unconnected / Level 1-10): Pure Platinum Silver & Clean White
+ * - Novice (Level 1-10): Pure Platinum Silver & Clean White
  * - Veteran (Level 11-25): Emerald Matrix
  * - Cyber Master (Level 26-49): Solar Amber Gold
  * - Apex Predator (Level 50-74): Electric Sky Blue (Brand Color)
@@ -51,11 +46,8 @@ export function getAvatarTier(level: number): {
     border: string;
     bg: string;
     glowShadow: string;
-    text: string;
     badgeBg: string;
     badgeText: string;
-    ringColor: string;
-    hex: string;
   };
 } {
   if (level >= 75) {
@@ -70,11 +62,8 @@ export function getAvatarTier(level: number): {
         border: 'border-quasar-deep/30 hover:border-quasar-deep/50',
         bg: 'bg-surface-1/65 backdrop-blur-2xl',
         glowShadow: 'shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.06),0_0_15px_rgba(168,85,247,0.18)]',
-        text: 'text-quasar-deep',
         badgeBg: 'bg-quasar-deep/15 border-quasar-deep/40',
         badgeText: 'text-quasar-deep',
-        ringColor: 'ring-quasar-deep/30',
-        hex: '#a855f7',
       },
     };
   }
@@ -91,11 +80,8 @@ export function getAvatarTier(level: number): {
         border: 'border-pulsar-400/30 hover:border-pulsar-400/50',
         bg: 'bg-surface-1/65 backdrop-blur-2xl',
         glowShadow: 'shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.06),0_0_15px_rgba(56,189,248,0.18)]',
-        text: 'text-pulsar-400',
         badgeBg: 'bg-pulsar-600/80 border-pulsar-400/40',
         badgeText: 'text-pulsar-300',
-        ringColor: 'ring-pulsar-400/30',
-        hex: '#38bdf8',
       },
     };
   }
@@ -112,11 +98,8 @@ export function getAvatarTier(level: number): {
         border: 'border-warn/30 hover:border-warn/50',
         bg: 'bg-surface-1/65 backdrop-blur-2xl',
         glowShadow: 'shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.06),0_0_15px_rgba(251,191,36,0.18)]',
-        text: 'text-warn',
         badgeBg: 'bg-warn/15 border-warn/40',
         badgeText: 'text-warn',
-        ringColor: 'ring-warn/30',
-        hex: '#fbbf24',
       },
     };
   }
@@ -133,16 +116,13 @@ export function getAvatarTier(level: number): {
         border: 'border-win/30 hover:border-win/50',
         bg: 'bg-surface-1/65 backdrop-blur-2xl',
         glowShadow: 'shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.06),0_0_15px_rgba(52,211,153,0.18)]',
-        text: 'text-win',
         badgeBg: 'bg-win/15 border-win/40',
         badgeText: 'text-win',
-        ringColor: 'ring-win/30',
-        hex: '#34d399',
       },
     };
   }
 
-  // Novice / Unconnected (Pure Platinum White & Clean Metallic Neutral)
+  // Novice (Pure Platinum White & Clean Metallic Neutral)
   return {
     key: 'novice',
     name: 'Novice Duelist',
@@ -154,11 +134,8 @@ export function getAvatarTier(level: number): {
       border: 'border-line-1 hover:border-line-3',
       bg: 'bg-surface-1/65 backdrop-blur-2xl',
       glowShadow: 'shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.06)]',
-      text: 'text-ink-2',
       badgeBg: 'bg-surface-2 border-line-1',
       badgeText: 'text-ink-2',
-      ringColor: 'ring-ink/20',
-      hex: '#ffffff',
     },
   };
 }
@@ -171,8 +148,6 @@ export const PulsarDynamicAvatar: React.FC<PulsarAvatarProps> = ({
   size = 'md',
   className,
   showBadge = true,
-  interactive = false,
-  onClick,
 }) => {
   const tier = getAvatarTier(level);
   const cfg = sizeConfig[size];
@@ -188,11 +163,8 @@ export const PulsarDynamicAvatar: React.FC<PulsarAvatarProps> = ({
 
   return (
     <div
-      // Audit 8.3: interactive avatars must be reachable by keyboard.
-      {...(interactive && onClick ? clickableDivProps(onClick) : {})}
       className={cn(
         'relative inline-flex items-center justify-center select-none shrink-0',
-        interactive && 'cursor-pointer hover:scale-105 transition-transform',
         className
       )}
     >

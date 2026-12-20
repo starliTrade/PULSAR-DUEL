@@ -1,11 +1,11 @@
 /**
- * Audit 8.3 — keyboard operability for elements that cannot be a `<button>`.
+ * Keyboard operability for elements that cannot be a `<button>`.
  *
- * A breadcrumb (text only) became a real `<button>`. A history ROW cannot: it
- * contains block-level children, and HTML forbids a `<button>` from containing
- * them. For those the correct pattern is the ARIA one — `role="button"`,
- * `tabIndex={0}`, and Enter/Space activation — which is what this helper
- * provides, so the four call sites cannot drift apart.
+ * Some controls (for example a history row that contains block-level children)
+ * cannot be a native `<button>`, because HTML forbids that. For those the
+ * correct pattern is the ARIA one — `role="button"`, `tabIndex={0}`, and
+ * Enter/Space activation — which this helper provides so call sites cannot
+ * drift apart.
  */
 import type React from 'react';
 

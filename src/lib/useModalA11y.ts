@@ -1,12 +1,12 @@
 /**
- * Audit 8.4 — the shared modal behaviour (role, focus trap, Escape, restore).
+ * The shared modal behaviour (role, focus trap, Escape, restore).
  *
- * The four modals were plain `<div>` overlays: no `role="dialog"`, no
- * `aria-modal`, no focus trap, and Escape did nothing. A keyboard or screen
- * reader user could tab straight out of the dialog into the page behind it, and
- * a screen reader announced the dialog's contents as ordinary page content.
+ * A dialog needs `role="dialog"`, `aria-modal`, a focus trap and Escape
+ * handling. Without them a keyboard or screen reader user can tab out of the
+ * dialog into the page behind it, and the contents read as ordinary page
+ * content.
  *
- * This hook is the ONE implementation, so the four cannot drift apart:
+ * This hook is the ONE implementation, so dialogs cannot drift apart:
  *   - moves focus into the dialog when it opens;
  *   - keeps Tab/Shift+Tab cycling inside it (a focus trap);
  *   - closes on Escape;
@@ -48,12 +48,11 @@ export function useModalA11y(
 
   // `onClose` is read through a ref, NOT a dependency.
   //
-  // Two of the four call sites pass an inline arrow (`() => setShow(false)`),
-  // which is a NEW function on every render. With `onClose` in the dependency
-  // array the effect re-ran on every re-render of the owner — restoring focus
-  // to whatever had it before and then moving it to the first focusable
-  // element. Typing in the friend-search input, or ticking the eligibility
-  // gate's checkboxes, threw focus back to the top of the dialog.
+  // Callers pass an inline arrow (`() => setOpen(false)`), which is a NEW
+  // function on every render. With `onClose` in the dependency array the effect
+  // re-ran on every re-render of the owner — restoring focus to whatever had it
+  // before and then moving it to the first focusable element. Ticking the
+  // eligibility gate's checkboxes threw focus back to the top of the dialog.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 

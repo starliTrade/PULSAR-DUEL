@@ -1,5 +1,5 @@
 /**
- * Locale-independent number formatting (i18n audit, 2026-10-23).
+ * Locale-independent number formatting.
  *
  * THE POLICY: every numeral this UI renders is a LATIN digit with a `,`
  * thousands separator and a `.` decimal point — in all five languages.
@@ -7,21 +7,18 @@
  * Why not "format numbers in the user's locale"? Because the rest of the screen
  * cannot follow:
  *
- *  - XP, levels and round counters stay Latin monospace across all languages.
- *    They sit beside a `font-mono` column, which is Latin by necessity;
+ *  - XP, levels and round counters stay Latin monospace across all languages,
+ *    beside a `font-mono` column that is Latin by necessity;
  *  - `toLocaleString()` with no argument reads the BROWSER's locale, not the
- *    app's language. A Persian-speaking user on an English browser got Latin
- *    digits, the same user on a Persian browser got `۱٬۲۳۴` — in the same
- *    position in the same table. That is not localisation, it is a coin flip;
+ *    app's language, so the same number renders differently for two users in
+ *    the same position;
  *  - Persian (۰-۹, U+06F0) and Arabic-Indic (٠-٩, U+0660) digits are different
  *    code points from each other, so a number copy-pasted out of the UI is a
  *    different string.
  *
- * So the choice is not "localised vs. not localised"; it is "one numeral system
- * the whole product agrees on" vs. "two systems on one screen". The audit chose
- * the first and keeps every translation string on Latin digits. If that
- * decision is ever reversed, it must be reversed in THIS file for every number
- * at once — not per string.
+ * So the choice is one numeral system the whole product agrees on. The
+ * translations keep every string on Latin digits. If that decision is ever
+ * reversed, it must be reversed in THIS file for every number at once.
  */
 
 const NUMBER = new Intl.NumberFormat('en-US', {
@@ -35,12 +32,6 @@ const INTEGER = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 export function formatNumber(value: number): string {
   if (!Number.isFinite(value)) return '—';
   return Number.isInteger(value) ? INTEGER.format(value) : NUMBER.format(value);
-}
-
-/** A USDC amount with a `$` sign: `0.98` -> `$0.98`, `1234` -> `$1,234`. */
-export function formatUsd(value: number): string {
-  if (!Number.isFinite(value)) return '$—';
-  return `$${formatNumber(value)}`;
 }
 
 /**

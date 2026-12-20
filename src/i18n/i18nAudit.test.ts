@@ -10,9 +10,9 @@
  *     about pairing codes were rendered as literals in a product that offers
  *     five languages. Every one of them survived because no test looked at JSX.
  *  2. NUMBERS FORMATTED BY THE BROWSER INSTEAD OF THE PRODUCT. `toLocaleString()`
- *     with no argument reads the BROWSER locale, so the same amount rendered
- *     `1,234` for one user and `۱٬۲۳۴` for another — in a `font-mono` column
- *     beside a transaction hash. `src/lib/localeFormat.ts` is now the only
+ *     with no argument reads the BROWSER locale, so the same number rendered
+ *     `1,234` for one user and `۱٬۲۳۴` for another — in the same `font-mono`
+ *     column. `src/lib/localeFormat.ts` is now the only
  *     formatter, and the policy is one numeral system for the whole product.
  *
  * These tests are RATCHETS: they fail on a NEW violation, and they carry an
@@ -26,7 +26,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { translations } from './translations';
-import { formatClock, formatNumber, formatUsd } from '../lib/localeFormat';
+import { formatClock, formatNumber } from '../lib/localeFormat';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(HERE, '..');
@@ -52,8 +52,8 @@ const LANGS = Object.keys(translations) as Array<keyof typeof translations>;
 
 describe('the numeral policy holds in every language', () => {
   it('no dictionary value contains a non-Latin digit', () => {
-    // Why this is a rule and not a preference: `{count}`, `{ms}` and every
-    // amount come from the server as Latin digits. A Persian string with ۹۸ in
+    // Why this is a rule and not a preference: `{count}` and `{round}` are JS
+    // numbers and always render Latin digits. A Persian string with ۹۸ in
     // it puts two numeral systems on one screen — the exact defect
     // translations.test.ts already forbids *inside* one string. 35 strings had
     // to be converted when this rule was written; the message says what to do.
@@ -96,7 +96,7 @@ describe('numbers are formatted by the product, not by the browser', () => {
     expect(
       offenders,
       'These read the BROWSER locale: the same number renders in different ' +
-        'digits for different users. Use formatNumber/formatUsd/formatClock ' +
+        'digits for different users. Use formatNumber/formatClock ' +
         'from src/lib/localeFormat.ts.\n' +
         offenders.join('\n')
     ).toEqual([]);
@@ -125,8 +125,6 @@ describe('numbers are formatted by the product, not by the browser', () => {
     expect(formatNumber(-42)).toBe('-42');
     expect(formatNumber(Number.NaN)).toBe('—');
     expect(formatNumber(Number.POSITIVE_INFINITY)).toBe('—');
-    expect(formatUsd(0.98)).toBe('$0.98');
-    expect(formatUsd(1234)).toBe('$1,234');
     for (const value of [0, 1, 12, 999999, 1234.5]) {
       expect(formatNumber(value)).not.toMatch(/[\u06F0-\u06F9\u0660-\u0669]/);
     }
@@ -146,17 +144,8 @@ describe('user-visible copy goes through the dictionary', () => {
   // string, whether or not it looks like one.
   const ALLOWED = new Set([
     'XP',
-    'EVM',
     'PULSAR',
     'Lv',
-    'ms',
-    'Settings',
-    'iOS',
-    'Android',
-    'MetaMask',
-    'Coinbase',
-    'Trust',
-    'Phantom',
   ]);
 
   it('no JSX text node is an untranslated English phrase', () => {

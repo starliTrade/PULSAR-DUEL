@@ -20,8 +20,7 @@ vi.mock('../i18n/LanguageContext', () => ({
 
 vi.mock('../lib/sound', () => ({
   sounds: {
-    playClick: vi.fn(), playTick: vi.fn(), playGo: vi.fn(), playHit: vi.fn(),
-    playWin: vi.fn(), playLoss: vi.fn(), playError: vi.fn(),
+    playClick: vi.fn(),
   },
 }));
 

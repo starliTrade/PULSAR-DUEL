@@ -34,8 +34,6 @@ const INTERACTIVE = new Set([
 const NON_CONTROL_MARKERS = [
   'stopPropagation',
   'onClose',
-  'handleCloseModal',
-  'setShowDepositModal(false)',
   'fixed inset-0',
 ];
 

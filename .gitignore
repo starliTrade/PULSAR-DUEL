@@ -5,35 +5,6 @@ coverage/
 .DS_Store
 *.log
 .env*
-!.env.example
+*.tsbuildinfo
 __pycache__/
 .venv/
-.oracle_key_*.json
-*.tsbuildinfo
-
-# Foundry: deps + build artifacts + broadcast logs (contain deployer
-# addresses/salts) are local-only, never committed.
-contracts/lib/
-contracts/out/
-contracts/cache/
-contracts/broadcast/
-
-# Audit #7 R7 — Firebase web config carries the database id + OAuth client id;
-# it belongs in env vars, not in git.
-firebase-applet-config.json
-
-# Local anvil deployment manifest (contains anvil test keys + addresses)
-contracts/deployments/
-
-# Coverage artefacts
-.coverage
-.coverage.*
-htmlcov/
-.pytest_cache/
-.ruff_cache/
-
-# Playwright (phase 10)
-/test-results/
-/playwright-report/
-/blob-report/
-/playwright/.cache/

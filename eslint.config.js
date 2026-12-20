@@ -1,12 +1,9 @@
 /**
- * PULSAR — ESLint (plan item 8.21).
- *
- * The project had `tsc --noEmit` (types) and ruff (Python lint) but no lint for
- * the TypeScript itself, so the class of bug tsc cannot see — an unused import,
- * a missing hook dependency, a `console.log` left in a money path — had no gate.
+ * PULSAR-DUEL — ESLint.
  *
  * The rule set is deliberately narrow: correctness rules that catch real
- * mistakes, not style. A lint gate that fires on formatting gets disabled.
+ * mistakes (an unused import, a missing hook dependency), not style. A lint
+ * gate that fires on formatting gets disabled.
  */
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
@@ -15,17 +12,7 @@ import globals from 'globals';
 
 export default tseslint.config(
   {
-    ignores: [
-      'dist',
-      'node_modules',
-      'coverage',
-      'contracts/lib',
-      // Python side: ruff owns it, and the venv is not our source.
-      '.venv',
-      'api',
-      'scripts',
-      'tests',
-    ],
+    ignores: ['dist', 'node_modules', 'coverage', 'scripts'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -46,9 +33,8 @@ export default tseslint.config(
         { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrors: 'none' },
       ],
       '@typescript-eslint/no-explicit-any': 'off',
-      // Empty catch blocks are deliberate in this codebase (best-effort paths);
-      // they must still be commented, which the rule below cannot check, so it
-      // is off rather than noisy.
+      // Empty catch blocks are deliberate here (best-effort paths); they are
+      // commented by convention, which this rule cannot check, so it is off.
       'no-empty': 'off',
     },
   },
@@ -57,16 +43,9 @@ export default tseslint.config(
     rules: { '@typescript-eslint/no-unused-vars': 'off' },
   },
   {
-    // The contract compile gate is a Node script, not browser code.
-    files: ['contracts/**/*.js'],
-    languageOptions: { globals: { ...globals.node } },
-  },
-  {
     // public/sw.js runs in a ServiceWorkerGlobalScope, not a window: `self`,
-    // `caches`, `clients` and `fetch` are its globals, and the browser config
-    // does not know them. Scoped to that file so the rest of the app keeps the
-    // strict set — a service worker is the one place where a global typo is
-    // silent and the cache is the thing that breaks.
+    // `caches`, `clients`, `fetch` and `Response` are its globals. Scoped to
+    // that file so the rest of the app keeps the strict set.
     files: ['public/sw.js'],
     languageOptions: {
       globals: {
@@ -74,10 +53,6 @@ export default tseslint.config(
         caches: 'readonly',
         clients: 'readonly',
         fetch: 'readonly',
-        // `new Response(...)` in the offline fallback. The M-20 commit added the
-        // service worker but not this global, so the repo's own lint command
-        // (`eslint .`) failed while `eslint src` — which is what CI happened to
-        // run — stayed green. The gate is only as good as its scope.
         Response: 'readonly',
         URL: 'readonly',
       },

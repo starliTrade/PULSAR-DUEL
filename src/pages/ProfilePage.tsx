@@ -114,7 +114,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onNavigate }) => {
           <div className="flex items-center justify-between text-meta mb-1.5">
             <span className="text-ink-2 flex items-center gap-1.5">
               <Sparkles className="w-3 h-3 text-pulsar-400" />
-              {t('xpMiningProgress')}
+              {t('xpProgress')}
             </span>
             <span className="font-mono text-ink-2" dir="ltr">
               {formatNumber(inLevel)} / {formatNumber(span)} XP
@@ -162,7 +162,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onNavigate }) => {
             <span>XP</span>
           </div>
           <div className="text-h2 text-pulsar-300 font-mono" dir="ltr">{stats.xp}</div>
-          <div className="text-meta text-ink-3 font-mono">{t('xpMiningProgress')}</div>
+          <div className="text-meta text-ink-3 font-mono">{t('xpProgress')}</div>
         </div>
 
         <div className="card p-2.5 text-center">
@@ -171,7 +171,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({ onNavigate }) => {
             <span>{t('levelLabel')}</span>
           </div>
           <div className="text-h2 text-quasar-deep font-mono" dir="ltr">{stats.level}</div>
-          <div className="text-meta text-ink-3 font-mono">{t('miningActive')}</div>
+          <div className="text-meta text-ink-3 font-mono">{t('tierActive')}</div>
         </div>
       </div>
 

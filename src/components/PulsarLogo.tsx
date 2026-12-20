@@ -1,32 +1,5 @@
 import React from 'react';
 import { cn } from '../lib/utils';
-import { clickableDivProps } from '../lib/a11y';
-import { LanguageSelector } from './LanguageSelector';
-
-interface PulsarLogoProps {
-  className?: string;
-  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
-  showMark?: boolean;
-  showLanguageSelector?: boolean;
-  variant?: 'minimal' | 'glass' | 'luminous' | 'token';
-  onClick?: () => void;
-}
-
-const textSizeMap = {
-  xs: 'text-xs tracking-wider font-bold',
-  sm: 'text-sm font-bold tracking-tight',
-  md: 'text-base font-bold tracking-tight',
-  lg: 'text-xl font-extrabold tracking-tight',
-  xl: 'text-3xl font-black tracking-tight',
-};
-
-const sizeConfig = {
-  xs: { box: 'w-6 h-6 rounded-lg', star: 16 },
-  sm: { box: 'w-8 h-8 rounded-xl', star: 22 },
-  md: { box: 'w-10 h-10 rounded-xl', star: 28 },
-  lg: { box: 'w-12 h-12 rounded-xl', star: 34 },
-  xl: { box: 'w-16 h-16 rounded-2xl', star: 46 },
-};
 
 /**
  * Astrophysical Pulsar Star Icon - Signature Electric Sky Blue Edition
@@ -34,8 +7,6 @@ const sizeConfig = {
 export const PulsarStarIcon: React.FC<{
   className?: string;
   size?: number;
-  glow?: boolean;
-  showFlare?: boolean;
 }> = ({ className, size = 22 }) => {
   const rawId = React.useId();
   const id = rawId.replace(/[^a-zA-Z0-9]/g, '');
@@ -175,71 +146,5 @@ export const PulsarStarIcon: React.FC<{
       />
       <circle cx="400" cy="400" r="4" fill={coreColor} opacity={0.95} />
     </svg>
-  );
-};
-
-export const PulsarLogo: React.FC<PulsarLogoProps> = ({
-  className,
-  size = 'sm',
-  showMark = true,
-  showLanguageSelector = false,
-  onClick,
-}) => {
-
-  return (
-    <div
-      // Audit 8.3: the logo is clickable when it has a handler; make that
-      // reachable by keyboard too.
-      {...(onClick ? clickableDivProps(onClick) : {})}
-      dir="ltr"
-      style={{ direction: 'ltr' }}
-      className={cn(
-        'inline-flex items-center gap-2 select-none cursor-pointer group h-8 shrink-0',
-        className
-      )}
-    >
-      {showMark && (
-        <div
-          className={cn(
-            'relative shrink-0 flex items-center justify-center transition-all duration-300 overflow-hidden',
-            'bg-zinc-950/65 backdrop-blur-2xl border border-white/[0.08] group-hover:border-white/[0.18]',
-            'shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.06)]',
-            sizeConfig[size].box
-          )}
-        >
-          {/* Subtle Ambient Backlight in Signature Sky Blue */}
-          <div
-            className="absolute inset-0 opacity-20 pointer-events-none"
-            style={{
-              background: 'radial-gradient(circle at 50% 50%, #7dd3fc 0%, transparent 75%)',
-            }}
-          />
-
-          {/* Electric Sky Blue Pulsar Star Icon */}
-          <PulsarStarIcon size={sizeConfig[size].star} />
-        </div>
-      )}
-
-      {/* Modern High-End Typography */}
-      <span
-        data-brand-logo="true"
-        style={{
-          fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', system-ui, sans-serif",
-          letterSpacing: '-0.02em',
-        }}
-        className={cn(
-          'text-white tracking-tight font-extrabold transition-colors duration-200 group-hover:text-zinc-200 brand-logo-text leading-none select-none',
-          textSizeMap[size]
-        )}
-      >
-        PULSAR
-      </span>
-
-      {showLanguageSelector && size !== 'xs' && (
-        <div className="inline-flex items-center ml-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
-          <LanguageSelector />
-        </div>
-      )}
-    </div>
   );
 };

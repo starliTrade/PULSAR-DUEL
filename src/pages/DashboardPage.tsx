@@ -36,7 +36,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
     >
       <div>
         <PageBreadcrumb currentKey="navDashboard" onNavigate={onNavigate} />
-        <h1 className="text-h1 text-ink tracking-tight">{t('myRealStats')}</h1>
+        <h1 className="text-h1 text-ink tracking-tight">{t('progressTitle')}</h1>
         <p className="text-body-sm text-ink-2 mt-1">{t('dashSubtitle')}</p>
       </div>
 
@@ -78,7 +78,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
           <div className="flex items-center justify-between gap-2 text-meta mb-1.5">
             <span className="text-ink-2 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-pulsar-400" />
-              {t('xpMiningProgress')}
+              {t('xpProgress')}
             </span>
             <span className="font-mono text-ink-2" dir="ltr">
               {formatNumber(inLevel)} / {formatNumber(span)} XP
@@ -137,7 +137,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
               {t('historyTitle')} ({history.length})
             </h2>
           </div>
-          <span className="text-meta text-ink-3">{t('immutableLog')}</span>
+          <span className="text-meta text-ink-3">{t('savedOnDevice')}</span>
         </div>
 
         {history.length > 0 ? (
@@ -210,7 +210,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
           </div>
         ) : (
           <div className="p-6 text-center text-body-sm text-ink-3 font-mono">
-            {t('calibrateFirstDuel')}
+            {t('emptyHistory')}
           </div>
         )}
       </div>

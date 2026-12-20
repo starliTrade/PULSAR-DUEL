@@ -2,11 +2,11 @@
  * The shared modal hook (plan item 8.4) — and the two defects the phase-8
  * audit found in it.
  *
- * 1. FOCUS STEAL. The effect depended on `onClose`. Two call sites pass an
- *    inline arrow, which is a new function every render, so the effect re-ran
- *    on every re-render of the owner: focus was restored and then moved to the
- *    first focusable element. Typing in the friend-search input, or ticking the
- *    eligibility gate's checkboxes, threw focus back to the top of the dialog.
+ * 1. FOCUS STEAL. The effect depended on `onClose`. Callers pass an inline
+ *    arrow, which is a new function every render, so the effect re-ran on every
+ *    re-render of the owner: focus was restored and then moved to the first
+ *    focusable element. Ticking the eligibility gate's checkboxes threw focus
+ *    back to the top of the dialog.
  *
  * 2. ESCAPE ON A LEGAL GATE. The eligibility gate is an 18+/jurisdiction
  *    self-declaration. Escape dismissed it, turning the declaration into a

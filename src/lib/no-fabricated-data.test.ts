@@ -1,17 +1,11 @@
 /**
- * Plan item 9.7 — the phase-9 EXIT GATE.
+ * The code must never present a random number as a measurement or a reward.
  *
- * "A CI test that rejects any `Math.random()` on a money surface."
- *
- * `Math.random()` is not banned: a reaction game NEEDS a random target position
- * (that is the anti-photodiode measure) and a starfield needs random stars. What
- * is banned is a random number presented to the player as a MEASUREMENT or a
- * MONEY value — the M32 class, which shipped in four places:
- *
- *   - a random leaderboard address and a random "earned XP";
- *   - a fabricated 180ms/185ms reaction time when a match had none;
- *   - a random "Network latency: 14-22ms" in the header;
- *   - a random "{n}ms Global Sync" ping on the hero.
+ * `Math.random()` is not banned: the training bot needs a random move and seal
+ * delay, and a starfield needs random stars. What is banned is a random number
+ * presented to the player as a MEASUREMENT or a VALUE — such as a random XP
+ * award, a fabricated reaction time, a random latency in the header, or a
+ * random ping on the hero.
  *
  * The gate has two halves:
  *   1. every file that calls `Math.random()` must be on the allowlist below,
@@ -104,9 +98,9 @@ describe('no fabricated data (plan item 9.7)', () => {
   it('no bare measurement literal is rendered as a reading', () => {
     // The gate's blind spot: a HARDCODED number needs no randomness, so the
     // two checks above cannot see it — and a hardcoded number is the most
-    // common shape of this bug ("180ms – 260ms" beside a pulsing dot, "+50 XP",
-    // "185ms"). A bare measurement in a JSX text node must be a documented
-    // constant, not a value that reads as a live measurement.
+    // common shape of this bug (a latency in ms beside a pulsing dot, a fixed
+    // "+50 XP" award). A bare measurement in a JSX text node must be a
+    // documented constant, not a value that reads as a live measurement.
     //
     // Practice has no currency; nothing is exempt.
     const ALLOWED_LITERALS = new Set<string>([]);

@@ -1,13 +1,10 @@
 /**
- * Audit C-02b / H-08 (2026-10-22) — the UI must not claim capabilities the code
- * does not have.
+ * The UI must not claim capabilities the code does not have.
  *
- * The product shipped strings that said a tap performed a "biometric anti-bot
- * handshake", that it "synchronized the hardware clock", that a "105ms anti-bot
- * floor" was an anti-bot measure, and that the client ran "input physics
- * analysis". None of that exists: the tap starts matchmaking, the server
- * enforces a timing floor and decides the round, and no biometric signal is ever
- * collected.
+ * The product once shipped strings that said a tap performed a "biometric
+ * anti-bot handshake", that it "synchronized the hardware clock" and that the
+ * client ran "input physics analysis". None of that exists: the game runs
+ * against a local training bot, and no biometric signal is ever collected.
  *
  * This test scans the VALUES (never the keys — internal names may keep their
  * legacy spelling) in every locale, so the claims cannot creep back in a
@@ -31,7 +28,7 @@ const STRINGS = SOURCE.split('\n')
   .filter((x): x is { key: string; value: string; line: number } => x !== null);
 
 const FORBIDDEN: Array<{ pattern: RegExp; why: string }> = [
-  { pattern: /anti-?bot/i, why: 'there is no bot detection — only a server-side timing floor' },
+  { pattern: /anti-?bot/i, why: 'there is no bot detection' },
   { pattern: /zero-?bot/i, why: 'nothing verifies "zero bots"' },
   { pattern: /biometric|بیومتریک|بيومتري/i, why: 'no biometric signal is collected or processed' },
   { pattern: /hardware clock|کلاک سخت‌افزاری|ساعة الأجهزة|donanım saati|硬件时钟/i, why: 'the tap does not calibrate any clock' },

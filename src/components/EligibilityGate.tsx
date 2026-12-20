@@ -16,18 +16,6 @@ import { modalDialogProps, useModalA11y } from '../lib/useModalA11y';
 
 const CONSENT_KEY = 'pulsar.eligibility-consent.v1';
 
-/** ISO-3166 codes kept from the original legal review; the practice game uses none. */
-export const RESTRICTED_JURISDICTIONS = [
-  'US', // state-level skill-gaming/real-money rules vary — block until legal review
-  'CN',
-  'IR',
-  'KP',
-  'SY',
-  'CU',
-  'SD',
-  'BY',
-];
-
 interface EligibilityGateProps {
   onProceed?: () => void;
 }
@@ -146,12 +134,4 @@ export const EligibilityGate: React.FC<EligibilityGateProps> = ({ onProceed }) =
       </motion.div>
     </div>
   );
-};
-
-export const hasEligibilityConsent = (): boolean => {
-  try {
-    return localStorage.getItem(CONSENT_KEY) === 'granted';
-  } catch {
-    return false;
-  }
 };

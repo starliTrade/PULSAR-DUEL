@@ -3,8 +3,8 @@
  *
  * `<html lang="en">` was static and `dir` was set only by `LanguageProvider`,
  * i.e. after React mounts. A Persian or Arabic player therefore got the whole
- * app laid out LTR and then a document-wide flip to RTL — a reflow of every
- * element, on a screen whose job is to measure reaction times.
+ * app laid out LTR and then a document-wide flip to RTL — a visible reflow of
+ * every element on the first screen.
  *
  * The fix is an inline pre-boot script in `index.html`. These tests EXECUTE the
  * shipped script (not a copy of it) against a fake document, and pin the two

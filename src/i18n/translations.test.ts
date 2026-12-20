@@ -7,7 +7,7 @@
  * 1. Every key must exist in ALL five languages. A missing key falls back to
  *    English (or renders the raw key), which is invisible until a user sees it.
  * 2. A parameterised key must use the SAME placeholders in every language. A
- *    translation that renames `{stake}` renders the literal `{stake}`.
+ *    translation that renames `{round}` renders the literal `{round}`.
  * 3. Placeholders use `{name}`, never `${name}`. `${name}` is JS template
  *    syntax: `interpolate()` splits on `{name}`, which is a SUBSTRING of
  *    `${name}`, so a stray `$` survives — it renders plausibly by accident.

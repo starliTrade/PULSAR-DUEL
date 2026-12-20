@@ -39,8 +39,8 @@ export const initErrorMonitoring = (dsnOverride?: string): Promise<void> => {
       const Sentry = await import("@sentry/react");
       Sentry.init({
         dsn,
-        // Release quality guardrails: keep noise down, keep real errors up.
-        release: "pulsar-web@" + (ENV?.VITE_APP_VERSION || "dev"),
+        // Keep noise down, keep real errors up.
+        release: "pulsar-duel@" + (ENV?.VITE_APP_VERSION || "dev"),
         environment: ENV?.MODE || "production",
         // Never send personal identifiers.
         beforeSend(event) {
@@ -60,7 +60,7 @@ export const initErrorMonitoring = (dsnOverride?: string): Promise<void> => {
   return initPromise;
 };
 
-/** Report a handled-but-notable error (e.g., on-chain claim failure). */
+/** Report a handled-but-notable error. */
 export const reportError = (error: unknown, context?: Record<string, unknown>): void => {
   if (!sentry) return;
   try {

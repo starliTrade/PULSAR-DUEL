@@ -8,8 +8,8 @@
  *   * `window.addEventListener('message', …)` with NO origin check, accepting
  *     `SET_ELEMENT_ATTRS` — which sets `el.style`, `el.className` and
  *     `el.textContent` on any element matched by a selector the CALLER supplies.
- *     A frame that can post to this window could relabel a stake, a payout or a
- *     button while the underlying handler stayed the same.
+ *     A frame that can post to this window could relabel a button or a result
+ *     while the underlying handler stayed the same.
  *   * a `MutationObserver` on `documentElement` with `subtree: true`, plus
  *     per-frame rect measurement on scroll/resize — on a real-time game.
  *   * outbound `window.parent.postMessage(..., '*')` on every pick.
