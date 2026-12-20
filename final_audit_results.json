@@ -1,0 +1,536 @@
+{
+ "q1_charge": {
+  "start_equilibrium_strategy": {
+   "A": 0.27084295853545315,
+   "G": 0.39982657592222326,
+   "F": 0.3293304655423236,
+   "C": 0.0
+  },
+  "start_opponent_equilibrium_strategy": {
+   "A": 0.2708429585354531,
+   "G": 0.39982657592222326,
+   "F": 0.32933046554232365,
+   "C": 0.0
+  },
+  "start_pure_payoff_vs_opponent_equilibrium": {
+   "A": 8.326672684688674e-17,
+   "G": 0.0,
+   "F": 3.255895120502334e-17,
+   "C": -0.8882217442570539
+  },
+  "start_game_value": 2.2194833522294525e-17,
+  "equilibrium_path": {
+   "move_share_both": {
+    "A": 0.26385746269649696,
+    "G": 0.4231439359845629,
+    "F": 0.297112560469965,
+    "C": 0.01588604084897508
+   },
+   "charge_prob_where_available": 0.027843518789321186,
+   "charge_available_occupancy": 2.216254557951697,
+   "energy_occupancy_me": {
+    "0": 0.3057104161048193,
+    "1": 0.3168964978390847,
+    "2": 1.045575563920523,
+    "3": 2.216254557951697
+   },
+   "rounds_expected": 3.8844370358161266,
+   "win": 0.479851286603102,
+   "loss": 0.479851286603102,
+   "draw": 0.04029742679379372,
+   "avg_rounds": 3.8844370358161293,
+   "cap_rate": 0.040440728362016815
+  },
+  "value_of_option": {
+   "value_when_player_cannot_use_charge": -0.018296406619395685,
+   "value_when_opponent_cannot_use_charge": 0.018296406619395706,
+   "value_when_neither_can_use_charge": -1.0611457837009282e-17,
+   "value_when_player_cannot_use_feint": -0.8518518518518517
+  }
+ },
+ "q2_comeback": {
+  "start": {
+   "equilibrium_path_win": 0.479851286603102,
+   "equilibrium_path_draw": 0.04029742679379372,
+   "equilibrium_path_loss": 0.479851286603102,
+   "maximin_win_prob_start": 0.482991204950045
+  },
+  "trailing_states": [
+   {
+    "state": {
+     "rounds_played": 1,
+     "my_wins": 0,
+     "opp_wins": 1,
+     "trailing_energy": 3,
+     "leading_energy": 3
+    },
+    "standard_value": -0.5165963679534105,
+    "maximin_win_prob": 0.23269217989931354,
+    "leading_maximin_win_prob": 0.7510739146766748,
+    "equilibrium_path": {
+     "win": 0.2335508500283596,
+     "draw": 0.016301931989870667,
+     "loss": 0.7501472179817704,
+     "avg_rounds": 3.2772741876234064
+    }
+   },
+   {
+    "state": {
+     "rounds_played": 1,
+     "my_wins": 0,
+     "opp_wins": 1,
+     "trailing_energy": 2,
+     "leading_energy": 3
+    },
+    "standard_value": -0.6271784075382623,
+    "maximin_win_prob": 0.18501983494186236,
+    "leading_maximin_win_prob": 0.8122295588311735,
+    "equilibrium_path": {
+     "win": 0.18500377205368687,
+     "draw": 0.0028140483543640676,
+     "loss": 0.8121821795919489,
+     "avg_rounds": 3.0092708443440603
+    }
+   },
+   {
+    "state": {
+     "rounds_played": 1,
+     "my_wins": 0,
+     "opp_wins": 1,
+     "trailing_energy": 1,
+     "leading_energy": 3
+    },
+    "standard_value": -1.0,
+    "maximin_win_prob": -0.0,
+    "leading_maximin_win_prob": 1.0,
+    "equilibrium_path": {
+     "win": 0.0,
+     "draw": 0.0,
+     "loss": 1.0,
+     "avg_rounds": 2.0
+    }
+   },
+   {
+    "state": {
+     "rounds_played": 1,
+     "my_wins": 0,
+     "opp_wins": 1,
+     "trailing_energy": 0,
+     "leading_energy": 3
+    },
+    "standard_value": -1.0,
+    "maximin_win_prob": -0.0,
+    "leading_maximin_win_prob": 1.0,
+    "equilibrium_path": {
+     "win": 0.0,
+     "draw": 0.0,
+     "loss": 1.0,
+     "avg_rounds": 12.0
+    }
+   },
+   {
+    "state": {
+     "rounds_played": 1,
+     "my_wins": 0,
+     "opp_wins": 1,
+     "trailing_energy": 2,
+     "leading_energy": 2
+    },
+    "standard_value": -0.5759515012449435,
+    "maximin_win_prob": 0.21128428196839946,
+    "leading_maximin_win_prob": 0.7872666867650693,
+    "equilibrium_path": {
+     "win": 0.21128324223356587,
+     "draw": 0.0014820142879249894,
+     "loss": 0.7872347434785087,
+     "avg_rounds": 3.028631668569736
+    }
+   },
+   {
+    "state": {
+     "rounds_played": 1,
+     "my_wins": 0,
+     "opp_wins": 1,
+     "trailing_energy": 3,
+     "leading_energy": 2
+    },
+    "standard_value": -0.42485133719640644,
+    "maximin_win_prob": 0.27461684121787633,
+    "leading_maximin_win_prob": 0.7037298720116791,
+    "equilibrium_path": {
+     "win": 0.27594099967535357,
+     "draw": 0.02326666345288678,
+     "loss": 0.7007923368717596,
+     "avg_rounds": 3.3447665702626206
+    }
+   },
+   {
+    "state": {
+     "rounds_played": 1,
+     "my_wins": 0,
+     "opp_wins": 1,
+     "trailing_energy": 3,
+     "leading_energy": 1
+    },
+    "standard_value": -0.1949838704686892,
+    "maximin_win_prob": 0.4025080647656554,
+    "leading_maximin_win_prob": 0.5974919352343446,
+    "equilibrium_path": {
+     "win": 0.40250806476565554,
+     "draw": 0.0,
+     "loss": 0.5974919352343454,
+     "avg_rounds": 3.4378553431758765
+    }
+   },
+   {
+    "state": {
+     "rounds_played": 1,
+     "my_wins": 0,
+     "opp_wins": 1,
+     "trailing_energy": 3,
+     "leading_energy": 0
+    },
+    "standard_value": 0.8333333333333334,
+    "maximin_win_prob": 0.9166666666666667,
+    "leading_maximin_win_prob": -0.0,
+    "equilibrium_path": {
+     "win": 0.9166666666666665,
+     "draw": 0.0,
+     "loss": 0.08333333333333334,
+     "avg_rounds": 6.409722222222221
+    }
+   }
+  ],
+  "random_baseline": [
+   {
+    "state": [
+     1,
+     0,
+     1,
+     3,
+     3
+    ],
+    "win": 0.22593775804882435,
+    "draw": 0.0004596978714530582,
+    "loss": 0.7736025440797237,
+    "avg_rounds": 3.107959536333342
+   },
+   {
+    "state": [
+     1,
+     0,
+     1,
+     2,
+     3
+    ],
+    "win": 0.21494944982828457,
+    "draw": 8.561007916201661e-05,
+    "loss": 0.7849649400925534,
+    "avg_rounds": 2.9986193793495137
+   },
+   {
+    "state": [
+     1,
+     0,
+     1,
+     0,
+     3
+    ],
+    "win": 0.1388843637164512,
+    "draw": 0.0,
+    "loss": 0.861115636283549,
+    "avg_rounds": 2.805541211800599
+   }
+  ]
+ },
+ "q3_exploit": {
+  "br_value_note": "exact best-response expected utility for the exploiter (win=+1, draw=0, loss=-1) from the start state; 0 means unexploitable",
+  "max_abs_br_error_equilibrium": 2.7755575615628914e-17,
+  "profiles": {
+   "Equilibrium": {
+    "br_value": -2.7755575615628914e-17,
+    "br_outcome": {
+     "win": 0.4999999434841199,
+     "draw": 1.1303176022570112e-07,
+     "loss": 0.4999999434841198,
+     "avg_rounds": 3.4248846594702336
+    }
+   },
+   "AlwaysAttack": {
+    "br_value": 1.0,
+    "br_outcome": {
+     "win": 1.0,
+     "draw": 0.0,
+     "loss": 0.0,
+     "avg_rounds": 12.0
+    }
+   },
+   "AlwaysGuard": {
+    "br_value": 1.0,
+    "br_outcome": {
+     "win": 1.0,
+     "draw": 0.0,
+     "loss": 0.0,
+     "avg_rounds": 12.0
+    }
+   },
+   "AlwaysFeint": {
+    "br_value": 1.0,
+    "br_outcome": {
+     "win": 1.0,
+     "draw": 0.0,
+     "loss": 0.0,
+     "avg_rounds": 2.0
+    }
+   },
+   "AlwaysChargeElseRandom": {
+    "br_value": 1.0,
+    "br_outcome": {
+     "win": 1.0,
+     "draw": 0.0,
+     "loss": 0.0,
+     "avg_rounds": 4.9873046875
+    }
+   },
+   "UniformRandom": {
+    "br_value": 0.5603942399204719,
+    "br_outcome": {
+     "win": 0.7801608858551605,
+     "draw": 7.246821014969437e-05,
+     "loss": 0.2197666459346893,
+     "avg_rounds": 4.252424085813905
+    }
+   },
+   "PredictableCycle": {
+    "br_value": 1.0,
+    "br_outcome": {
+     "win": 1.0,
+     "draw": 0.0,
+     "loss": 0.0,
+     "avg_rounds": 7.0
+    }
+   },
+   "CollapsedSelfPlay_exp5": {
+    "br_value": 0.738174914622678,
+    "br_outcome": {
+     "win": 0.8315885202433789,
+     "draw": 0.07499787413592056,
+     "loss": 0.09341360562070068,
+     "avg_rounds": 4.346874236937762
+    }
+   },
+   "Hoarder_exp5": {
+    "br_value": 1.0,
+    "br_outcome": {
+     "win": 1.0,
+     "draw": 0.0,
+     "loss": 0.0,
+     "avg_rounds": 5.95458984375
+    }
+   }
+  },
+  "sim_learners_vs_equilibrium": {
+   "Hybrid": {
+    "per_seed": [
+     {
+      "seed": 101,
+      "learner_as_P1": {
+       "win": 0.39775,
+       "draw": 0.10215,
+       "loss": 0.5001
+      },
+      "learner_as_P2": {
+       "win": 0.3948,
+       "draw": 0.1044,
+       "loss": 0.5008
+      }
+     },
+     {
+      "seed": 202,
+      "learner_as_P1": {
+       "win": 0.3944,
+       "draw": 0.1068,
+       "loss": 0.4988
+      },
+      "learner_as_P2": {
+       "win": 0.17895,
+       "draw": 0.00255,
+       "loss": 0.8185
+      }
+     },
+     {
+      "seed": 303,
+      "learner_as_P1": {
+       "win": 0.34015,
+       "draw": 0.0807,
+       "loss": 0.57915
+      },
+      "learner_as_P2": {
+       "win": 0.3994,
+       "draw": 0.0998,
+       "loss": 0.5008
+      }
+     }
+    ],
+    "learner_win_combined": 0.3509083333333333,
+    "learner_draw_combined": 0.08273333333333334,
+    "learner_loss_combined": 0.5663583333333334
+   },
+   "NGram": {
+    "per_seed": [
+     {
+      "seed": 101,
+      "learner_as_P1": {
+       "win": 0.40085,
+       "draw": 0.08845,
+       "loss": 0.5107
+      },
+      "learner_as_P2": {
+       "win": 0.39805,
+       "draw": 0.0897,
+       "loss": 0.51225
+      }
+     },
+     {
+      "seed": 202,
+      "learner_as_P1": {
+       "win": 0.39555,
+       "draw": 0.0846,
+       "loss": 0.51985
+      },
+      "learner_as_P2": {
+       "win": 0.391,
+       "draw": 0.086,
+       "loss": 0.523
+      }
+     },
+     {
+      "seed": 303,
+      "learner_as_P1": {
+       "win": 0.39415,
+       "draw": 0.08675,
+       "loss": 0.5191
+      },
+      "learner_as_P2": {
+       "win": 0.3947,
+       "draw": 0.0886,
+       "loss": 0.5167
+      }
+     }
+    ],
+    "learner_win_combined": 0.39571666666666666,
+    "learner_draw_combined": 0.08735,
+    "learner_loss_combined": 0.5169333333333334
+   },
+   "Regret": {
+    "per_seed": [
+     {
+      "seed": 101,
+      "learner_as_P1": {
+       "win": 0.2682,
+       "draw": 0.0437,
+       "loss": 0.6881
+      },
+      "learner_as_P2": {
+       "win": 0.3935,
+       "draw": 0.0058,
+       "loss": 0.6007
+      }
+     },
+     {
+      "seed": 202,
+      "learner_as_P1": {
+       "win": 0.2745,
+       "draw": 0.04175,
+       "loss": 0.68375
+      },
+      "learner_as_P2": {
+       "win": 0.30905,
+       "draw": 0.03635,
+       "loss": 0.6546
+      }
+     },
+     {
+      "seed": 303,
+      "learner_as_P1": {
+       "win": 0.3266,
+       "draw": 0.03025,
+       "loss": 0.64315
+      },
+      "learner_as_P2": {
+       "win": 0.34205,
+       "draw": 0.02365,
+       "loss": 0.6343
+      }
+     }
+    ],
+    "learner_win_combined": 0.31898333333333334,
+    "learner_draw_combined": 0.03025,
+    "learner_loss_combined": 0.6507666666666667
+   }
+  },
+  "sim_equilibrium_vs_equilibrium": [
+   {
+    "seed": 101,
+    "win_first": 0.47475,
+    "loss_first": 0.48335,
+    "draw": 0.0419,
+    "avg_rounds": 3.9028,
+    "n": 20000
+   },
+   {
+    "seed": 202,
+    "win_first": 0.4816,
+    "loss_first": 0.47815,
+    "draw": 0.04025,
+    "avg_rounds": 3.87535,
+    "n": 20000
+   },
+   {
+    "seed": 303,
+    "win_first": 0.478,
+    "loss_first": 0.4817,
+    "draw": 0.0403,
+    "avg_rounds": 3.8872,
+    "n": 20000
+   }
+  ]
+ },
+ "meta": {
+  "version": "A",
+  "costs": {
+   "A": 0,
+   "G": 0,
+   "F": 1,
+   "C": 3
+  },
+  "beats": {
+   "A": [
+    "F"
+   ],
+   "G": [
+    "A"
+   ],
+   "F": [
+    "C",
+    "G"
+   ],
+   "C": [
+    "A",
+    "G"
+   ]
+  },
+  "start_energy": 3,
+  "win_rounds": 2,
+  "max_rounds": 12,
+  "seeds": [
+   101,
+   202,
+   303
+  ],
+  "sim_n_per_matchup": 20000,
+  "symmetry_err": 3.3306690738754696e-16,
+  "solver_time_s": 35.68,
+  "total_time_s": 35.68
+ }
+}
