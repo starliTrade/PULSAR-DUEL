@@ -119,22 +119,18 @@
     transform: none !important;
   }
 
-  /* IMMUTABLE USERNAME BADGE, WALLET ADDRESS & PLAYER TAG: Absolute protection across all languages */
+  /* IMMUTABLE USERNAME BADGE & PLAYER TAG: Absolute protection across all languages */
   /* Audit 2026-10-13: this rule locks the FONT, DIRECTION and ISOLATION of a
-     username/address so it cannot be broken by an RTL language. It also forced
+     username so it cannot be broken by an RTL language. It also forced
      `font-size: 11px` and `font-weight: 600` on the element AND every
-     descendant — which overrode the size the design asked for. The hero's
-     reflex timer (`text-3xl sm:text-4xl font-black`) rendered at 11px/600, and
-     every username badge ignored its own `text-sm font-bold`. Size and weight
+     descendant — which overrode the size the design asked for. Size and weight
      are the element's business; only the script-safety properties belong here. */
   html [data-user-badge],
   html .user-badge-chip,
   html .user-badge-text,
   html .user-tag-protect,
-  html [data-wallet-address],
   html [data-user-badge] *,
-  html .user-badge-chip *,
-  html [data-wallet-address] * {
+  html .user-badge-chip * {
     font-family: 'JetBrains Mono', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, monospace !important;
     direction: ltr !important;
     unicode-bidi: isolate !important;
@@ -142,7 +138,7 @@
     text-transform: none !important;
   }
 
-  /* Protected Monospace Numbers, Hashes, Currency & Speeds across all languages */
+  /* Protected Monospace Numbers, Hashes & Counters across all languages */
   html[lang="fa"] .font-mono,
   html[lang="fa"] [class*="font-mono"] {
     font-family: 'JetBrains Mono', 'Vazirmatn', -apple-system, monospace !important;

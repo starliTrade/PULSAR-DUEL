@@ -3,17 +3,10 @@
  * have.
  *
  * `EligibilityGate` is a client-side self-declaration: it writes one
- * localStorage key and can be bypassed by clearing it. Nothing on the server or
- * at the edge refuses a restricted region — `api/` has no geo check at all. Yet
- * the legal copy told the user "The Service is unavailable in restricted
- * jurisdictions" and "Access may be blocked in restricted regions", and the
- * component's own header said the game server "must refuse SIWE sessions from
- * blocked regions".
- *
- * For a product whose pitch is cryptographic proof, a claim of enforcement the
- * operator cannot defend is a trust liability. The copy must describe the real
- * mechanism — the user's own declaration — and say plainly that automated
- * geo-restriction is not implemented.
+ * localStorage key and can be bypassed by clearing it. Nothing refuses a
+ * restricted region automatically. The copy must describe the real mechanism —
+ * the user's own declaration — and say plainly that automated geo-restriction
+ * is not implemented.
  */
 import { describe, it, expect } from 'vitest';
 import * as fs from 'node:fs';
@@ -38,10 +31,6 @@ describe('eligibility copy is honest about enforcement (audit M40)', () => {
 
   it('does not claim access is blocked in restricted regions', () => {
     expect(TRANSLATIONS).not.toMatch(/access may be blocked in restricted regions/i);
-  });
-
-  it('does not claim the game server refuses sessions from blocked regions', () => {
-    expect(GATE_FLAT).not.toMatch(/must refuse SIWE sessions from blocked regions/i);
   });
 
   it('states plainly that enforcement is a self-declaration, not automated', () => {

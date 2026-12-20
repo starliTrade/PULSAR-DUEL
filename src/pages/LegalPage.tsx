@@ -1,10 +1,9 @@
 /**
  * Legal notice for the practice-only duel game.
  *
- * Short and in all five languages on purpose: the old template (stakes,
- * escrow, payouts, reaction-time anti-cheat) described a product this app is
- * not. It is not legal advice; a qualified attorney should review it before a
- * real-money mode launches.
+ * Short and in all five languages on purpose: the copy must match the real
+ * product (practice only, local progress, training bot). It is not legal
+ * advice; a qualified attorney should review it before any public launch.
  */
 import React, { useState } from 'react';
 import { motion } from 'motion/react';

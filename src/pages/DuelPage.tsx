@@ -8,7 +8,7 @@
  *
  * Practice only: the opponent is a training bot (src/lib/duelBot.ts), there is
  * no stake, no payout and no ranking. The match is recorded locally through
- * `recordMatch` with entryFee 0 so practice XP and history still work.
+ * `recordMatch` so practice XP and history work, stored in this browser only.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { motion } from 'motion/react';
@@ -38,7 +38,6 @@ import type { XPSummary } from '../lib/xpSystem';
 import {
   DUEL_DECISION_MS,
   DUEL_LOW_TIME_MS,
-  DUEL_MAX_ROUNDS,
   DUEL_MOVES,
   DUEL_MOVE_BY_ID,
   DUEL_REVEAL_FREEZE_MS,
@@ -356,7 +355,6 @@ export const DuelPage: React.FC<DuelPageProps> = ({ onNavigate }) => {
   lockMoveRef.current = lockMove;
   // Keep a ref in sync so the decision clock (which runs on its own interval)
   // can read the latest selection without re-subscribing.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     selectedRef.current = selected;
   }, [selected]);
@@ -483,6 +481,8 @@ export const DuelPage: React.FC<DuelPageProps> = ({ onNavigate }) => {
     }, DUEL_REVEAL_FREEZE_MS);
 
     return () => window.clearTimeout(freezeId);
+    // rounds.length only grows at reveal start; re-running would double the reveal timer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, botSealed, myLocked, botLocked, myEnergy, botEnergy, myScore, botScore, roundNumber, t, startRound]);
 
   // Record the finished practice match once (local XP only; nothing is staked).
@@ -491,12 +491,8 @@ export const DuelPage: React.FC<DuelPageProps> = ({ onNavigate }) => {
     recordedRef.current = true;
     recordMatch({
       id: `duel-${Date.now()}`,
-      game: 'Pulsar Duel (Practice)',
+      game: 'pulsar-duel-practice',
       result: matchOutcome === 'draw' ? 'void' : matchOutcome,
-      entryFee: 0,
-      prize: 0,
-      opponentTime: 0,
-      yourTime: 0,
       timestamp: Date.now(),
     })
       .then((xp) => setXpSummary(xp))

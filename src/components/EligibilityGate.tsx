@@ -2,14 +2,10 @@
  * P2.3 — First-visit eligibility gate: 18+ confirmation and restricted-
  * jurisdiction check.
  *
- * Audit M40 — HONESTY: this is a client-side SELF-DECLARATION and nothing
- * more. Consent is one localStorage key, so clearing storage bypasses it, and
- * there is NO server or edge enforcement: `api/` performs no geo lookup and no
- * region is refused. The earlier header claimed the deployment edge and the
- * game server enforced this — they do not, and a claim of enforcement the
- * operator cannot defend is worse than no gate at all. Real enforcement
- * (edge geo-blocking + a server-side region check) is a compliance work item,
- * not a property of this component.
+ * This is a client-side SELF-DECLARATION and nothing more: consent is one
+ * localStorage key, so clearing browser storage bypasses it. The app is a
+ * practice-only game with no wallet and no real-money stakes; there is no server
+ * or edge enforcement of this gate.
  */
 
 import React, { useId, useRef, useState } from 'react';
@@ -20,7 +16,7 @@ import { modalDialogProps, useModalA11y } from '../lib/useModalA11y';
 
 const CONSENT_KEY = 'pulsar.eligibility-consent.v1';
 
-/** ISO-3166 codes whose residents may not use real-money skill-duel features. */
+/** ISO-3166 codes kept from the original legal review; the practice game uses none. */
 export const RESTRICTED_JURISDICTIONS = [
   'US', // state-level skill-gaming/real-money rules vary — block until legal review
   'CN',

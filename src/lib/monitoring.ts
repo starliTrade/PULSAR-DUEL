@@ -13,8 +13,6 @@
  *
  * To activate: create a Sentry project, then set:
  *   VITE_SENTRY_DSN   — client DSN (public, safe for the browser)
- * In production also set on the game-server host:
- *   SENTRY_DSN        — server DSN (api/ monitoring, wired in api/main.py)
  */
 
 type SentryModule = typeof import("@sentry/react");
@@ -44,13 +42,11 @@ export const initErrorMonitoring = (dsnOverride?: string): Promise<void> => {
         // Release quality guardrails: keep noise down, keep real errors up.
         release: "pulsar-web@" + (ENV?.VITE_APP_VERSION || "dev"),
         environment: ENV?.MODE || "production",
-        // Never send wallet addresses or other obvious identifiers.
+        // Never send personal identifiers.
         beforeSend(event) {
           if (event.user) {
             delete event.user.ip_address;
-            if (event.user.username && /^0x[0-9a-fA-F]{40}$/.test(event.user.username)) {
-              delete event.user.username;
-            }
+            delete event.user.username;
           }
           return event;
         },

@@ -45,7 +45,6 @@ export default tseslint.config(
         'error',
         { argsIgnorePattern: '^_', varsIgnorePattern: '^_', caughtErrors: 'none' },
       ],
-      // `any` at a Firestore/wallet boundary is a real trade-off, not a bug.
       '@typescript-eslint/no-explicit-any': 'off',
       // Empty catch blocks are deliberate in this codebase (best-effort paths);
       // they must still be commented, which the rule below cannot check, so it

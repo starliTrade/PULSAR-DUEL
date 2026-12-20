@@ -1,6 +1,4 @@
 import { MotionConfig } from 'motion/react';
-import { IdentityLockBanner } from './components/IdentityLockBanner';
-import { SaveStatusBanner } from './components/SaveStatusBanner';
 import { UpdateBanner } from './components/UpdateBanner';
 import React, { Suspense, lazy, useState, useEffect } from 'react';
 import type { LegalTab } from './pages/LegalPage';
@@ -10,7 +8,7 @@ import { BottomNav, TabType } from './components/BottomNav';
 import { useLanguage } from './i18n/LanguageContext';
 
 // Route-level code splitting: every page is lazy-loaded, so the initial bundle
-// does not pull the duel, wallet or legal stack for a landing-page visit.
+// does not pull the duel or legal stack for a landing-page visit.
 const HomePage = lazy(() => import('./pages/HomePage').then((m) => ({ default: m.HomePage })));
 const LobbyPage = lazy(() => import('./pages/LobbyPage').then((m) => ({ default: m.LobbyPage })));
 const DuelPage = lazy(() => import('./pages/DuelPage').then((m) => ({ default: m.DuelPage })));
@@ -76,8 +74,6 @@ export default function App() {
     <MotionConfig reducedMotion="user">
       <ErrorBoundary>
         <div className="min-h-screen bg-abyss text-ink flex flex-col font-sans selection:bg-pulsar-400/30 selection:text-ink">
-          <IdentityLockBanner />
-          <SaveStatusBanner />
           <UpdateBanner />
           <Suspense fallback={<RouteFallback />}>
             {currentPath === '/' && <HomePage onNavigate={navigate} />}

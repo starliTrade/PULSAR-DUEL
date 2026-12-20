@@ -1,9 +1,9 @@
 /**
- * axe sweep over the pages (plan item 8.13).
+ * axe sweep over the pages.
  *
  * The components are covered in `a11y.components.test.tsx`; this is the other
- * half of the exit gate — the assembled screens, where landmark, heading-order
- * and name problems actually surface.
+ * half of the gate — the assembled screens, where landmark, heading-order and
+ * name problems actually surface.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, cleanup } from '@testing-library/react';
@@ -21,66 +21,45 @@ vi.mock('../i18n/LanguageContext', () => ({
 
 vi.mock('../lib/sound', () => ({
   sounds: {
-    playClick: vi.fn(), playTick: vi.fn(), playGo: vi.fn(), playHit: vi.fn(),
-    playWin: vi.fn(), playLoss: vi.fn(), playError: vi.fn(),
-  },
-}));
-
-vi.mock('../lib/gameServerClient', () => ({
-  gameServerConfigured: () => false,
-  loadServerSession: () => null,
-  fetchPendingChallenges: async () => ({ available: true, challenges: [] }),
-}));
-
-vi.mock('../lib/realWeb3', () => ({
-  realWeb3Manager: {
-    subscribeGlobalMatches: () => () => {},
-    getAccount: () => ({ address: '', connected: false }),
-    fetchGlobalLeaderboard: async () => [],
+    playClick: vi.fn(), playSelect: vi.fn(), playLock: vi.fn(), playTick: vi.fn(),
+    playSpend: vi.fn(), playClash: vi.fn(), playTie: vi.fn(), playWin: vi.fn(),
+    playLoss: vi.fn(), playError: vi.fn(), getMuted: vi.fn(() => false), toggleMute: vi.fn(() => true),
   },
 }));
 
 const store = vi.hoisted(() => ({
-  wallet: { connected: false, address: '', balance: 0, playerId: 'Tester#1' },
-  stats: { balance: 0, balanceUnknown: true, wins: 0, losses: 0, voids: 0, totalMatches: 0, xp: 0, level: 1 },
-  // Audit 2026-10-13: an EMPTY history meant the history rows — the ones 8.3
-  // converted and the ones that contain an explorer <a> — never rendered, so
-  // the sweep could not see a nested-interactive violation in them.
+  stats: {
+    wins: 1,
+    losses: 1,
+    voids: 0,
+    totalMatches: 2,
+    xp: 300,
+    level: 2,
+    winStreak: 0,
+    playerId: 'Pulsar Duelist',
+  },
   history: [
     {
       id: 'a'.repeat(32),
-      game: 'reaction',
+      game: 'pulsar-duel-practice',
       result: 'win',
-      entryFee: 1,
-      prize: 1.96,
-      opponentTime: 300,
-      yourTime: 210,
       timestamp: 1750000000000,
-      hash: '0x' + 'ab'.repeat(32),
+      xpEarned: 120,
     },
     {
       id: 'b'.repeat(32),
-      game: 'reaction',
+      game: 'pulsar-duel-practice',
       result: 'loss',
-      entryFee: 1,
-      prize: 0,
-      opponentTime: 200,
-      yourTime: 260,
       timestamp: 1749990000000,
-      hash: '',
+      xpEarned: 35,
     },
-  ] as unknown[],
-  leaderboard: [] as unknown[],
-  refreshBalance: vi.fn(async () => undefined),
-  updatePlayerTag: vi.fn(),
-  checkUsernameAvailability: vi.fn(async () => ({ available: true, cleanTag: '' })),
-  updateBenchmarkSpeed: vi.fn(),
-  identityLockedReason: '',
+  ],
+  lastMatchXPSummary: null,
+  recordMatch: vi.fn(),
 }));
 
 vi.mock('../store/usePulsarStore', () => ({ usePulsarStore: () => ({ ...store }) }));
 
-vi.mock('../components/ConnectWallet', () => ({ ConnectWallet: () => null }));
 vi.mock('../components/PulsarCosmicBackground', () => ({ PulsarCosmicBackground: () => null }));
 
 import { HomePage } from '../pages/HomePage';
@@ -97,7 +76,7 @@ async function expectClean(node: HTMLElement, label: string) {
   expect(found, `${label}\n${describeViolations(found)}`).toEqual([]);
 }
 
-describe('axe sweep — pages (plan item 8.13)', () => {
+describe('axe sweep — pages', () => {
   beforeEach(() => {
     localStorage.clear();
   });

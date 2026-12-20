@@ -23,8 +23,7 @@ SOFTWARE.
 ---
 
 NOTE ON SCOPE (read before relying on this file): the MIT grant above covers the
-SOURCE CODE in this repository. It grants no right to operate a real-money
-skill-gaming service, to use the PULSAR name or marks, or to deploy the escrow
-contract. Operating the product is a regulated activity in most jurisdictions
-and is governed by local law, licensing and the operator's own terms of service
-— none of which this file supplies.
+SOURCE CODE in this repository. It grants no right to operate a commercial
+gaming service or to use the PULSAR name or marks. Operating a product is
+governed by local law, licensing and the operator's own terms of service — none
+of which this file supplies.

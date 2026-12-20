@@ -58,12 +58,14 @@ describe('share metadata (audit M-20)', () => {
   });
 
   it('does not promise anything the app cannot back up', () => {
-    // The description is what a stranger reads before clicking. It must match
-    // the contract (98% to the winner) and not imply a guarantee of profit.
+    // The description is what a stranger reads before clicking. The app is a
+    // practice-only hidden-choice game: the description must say so and must
+    // not mention money, stakes or payouts.
     for (const value of [meta('property="og:description"'), meta('name="twitter:description"')]) {
-      expect(value).toContain('98%');
-      expect(value?.toLowerCase()).not.toContain('guaranteed');
-      expect(value?.toLowerCase()).not.toContain('profit');
+      expect(value?.toLowerCase()).toContain('practice');
+      for (const banned of ['usdt', 'escrow', '98%', 'guaranteed', 'profit', 'stake']) {
+        expect(value?.toLowerCase()).not.toContain(banned);
+      }
     }
   });
 

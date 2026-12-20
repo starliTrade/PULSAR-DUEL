@@ -1,13 +1,12 @@
 # PULSAR-DUEL — Design DNA
 
 **Status:** proposal, 2026-12-18. Source baseline: PUL_SKILL `arena/a9a25b53-pul-skill` @ `e8d9c41`.
-**Related:** [design audit](audit/DESIGN-AUDIT.md).
 **Rule of this chat:** this document defines the system only. It does not change
 gameplay code. Implementation plan is in section 9.
 
-PULSAR-DUEL keeps the PULSAR business and infrastructure core (non-custodial
-escrow, 2 % fee, oracle settlement, ELO, anti-cheat). It replaces the raw
-reaction duel with a **simultaneous hidden-choice duel**:
+PULSAR-DUEL keeps the PULSAR visual core and adds a **simultaneous
+hidden-choice duel**. It is a practice-only game: no wallet, no server, no
+stakes, progress in local storage.
 
 | Move | Persian | Cost | Beats |
 |---|---|---:|---|
@@ -17,7 +16,7 @@ reaction duel with a **simultaneous hidden-choice duel**:
 | Charge | بارگذاری | 3 | Attack, Guard |
 
 Each player starts with **3 energy**; energy never refills. **3 rounds, first to
-2 round wins**. A **5-second decision window** per round; the server locks both
+2 round wins**. A **5-second decision window** per round; the game locks both
 choices before revealing. A tied round is replayed with spent energy already
 gone (variant A).
 
@@ -43,7 +42,7 @@ These pieces are PULSAR. PULSAR-DUEL keeps them and does not redesign them.
 | **Tiered pulsar avatars** | 5 tiers: Platinum, Emerald, Amber, Sky, Blue-Violet | Same progression ladder, moved onto tokens. |
 | **Thin glass surfaces** | `.linear-card` white 2 % / border 4 % | Same idea, slightly higher contrast in the duel. |
 | **White primary action** | `.btn-primary` white pill, black text | Main "enter / confirm" action stays white. |
-| **Honesty** | No fake measurements, no fake live feed | Still holds. The game shows real server state only. |
+| **Honesty** | No fake measurements, no fake live feed | Still holds. The game shows real local state only. |
 | **Five-language RTL** | Pre-boot `lang`/`dir`, Vazirmatn, logical properties | Same. Every new duel component uses logical properties (`ms-*`, `me-*`, `start-*`, `end-*`). |
 
 ---
@@ -123,14 +122,12 @@ Tailwind v4 uses CSS-first tokens. The values below are the proposed
 | `--color-win-soft` | `rgba(52,211,153,0.14)` | Win background |
 | `--color-loss` | `#fb7185` | Round/duel loss, destructive |
 | `--color-loss-soft` | `rgba(251,113,133,0.14)` | Loss background |
-| `--color-stake` | `#fbbf24` | Money at stake, prize pool, ranked wager |
-| `--color-warn` | `#fbbf24` | Warning (same hue as stake; use icon + text to separate) |
+| `--color-warn` | `#fbbf24` | Warning, amber accent (use icon + text to separate) |
 | `--color-danger` | `#f87171` | Error, blocked action |
 | `--color-tie` | `#a1a1aa` | Tie / neutral verdict |
 
 Rule: **emerald is only "win / confirmed"**. Practice mode uses `pulsar-400`
-(brand), not emerald. Selected stake uses white border + `stake` dot, not
-emerald.
+(brand), not emerald. The selected option uses a white border, not emerald.
 
 ### 3.4 Move colours (core of PULSAR-DUEL)
 
@@ -194,7 +191,7 @@ Display rules:
 |---|---|---|---|---|
 | `text-display-xl` | JetBrains Mono, `tabular-nums` | 72 / 1.0 (sm: 56) | 800 | Countdown seconds, big verdict number |
 | `text-display-lg` | JetBrains Mono | 48 / 1.0 | 800 | Round timer, energy count |
-| `text-display-md` | JetBrains Mono | 32 / 1.1 | 700 | Score, pot, stake |
+| `text-display-md` | JetBrains Mono | 32 / 1.1 | 700 | Score, XP, clock |
 | `text-h1` | Plus Jakarta Sans | 24 / 1.2 | 800 | Page title |
 | `text-h2` | Plus Jakarta Sans | 18 / 1.25 | 700 | Section / modal title |
 | `text-h3` | Plus Jakarta Sans | 15 / 1.3 | 700 | Card title |
@@ -302,7 +299,7 @@ Motion by moment:
 | **Verdict** | Winner ring draws; loser card dims to 45 %; losing-energy pips drain; rule text "X breaks Y" fades | 220 ms after clash | out |
 | Tie | Both cards shake 2 px once; text "Tie — replay"; pips stay empty | 180 ms | out |
 | Round hand-off | Board slides 8 px and fades; next round enters | 240 ms out, 900 ms total budget | out |
-| Duel win | Ribbon + one confetti burst (brand + win + stake colours), certificate button appears | 700 ms | out |
+| Duel win | Ribbon + one confetti burst (brand + win + warn colours), certificate button appears | 700 ms | out |
 | Low time (≤ 2 s) | Clock number pulses once per second; bar turns `danger` | 1000 ms loop | linear |
 | Energy insufficient | Card dims; cost pips shown red; press attempt shakes 2 px | 140 ms | out |
 
@@ -327,35 +324,34 @@ clock bar (it is information, not decoration) with a stepped update.
 - **The 5-second window creates a clock, not a speed contest.** Both players
   have the same window and latency does not decide the winner. The clock adds
   pressure and prevents stalling. The UI must show it clearly and never let
-  local lag misrepresent it (use server time when available; otherwise a
+  local lag misrepresent it (use a monotonic local clock; otherwise a
   monotonic local clock started at round start).
 - **Energy is a story.** Spending 3 on Charge and losing it to a 1-cost Feint
   is a dramatic beat ("all-in punished"). Persisting spent energy through a tie
   makes a tie feel like a real cost, not a free retry.
 - **First to 2 gives a short arc.** Round 1 sets the read, Round 2 creates
-  match point or a decider, Round 3 is sudden stakes. The scoreboard must show
-  this ("Match point") so the stakes are always legible.
+  match point or a decider, the last round decides the match. The scoreboard
+  must show this ("Match point") so the match point is always legible.
 
 ### 8.2 Why the duel feels fair
 
 - **Symmetry.** Both players get the same board, the same clock, the same
   energy strip, the same reveal timing. No player sees a faster animation or an
   earlier reveal.
-- **Server lock is visible.** "Locked by server" is stated at lock and in the
+- **Seal is visible.** "Sealed" is stated at lock and in the
   reveal ("Both choices sealed at 14:03:22"). The player sees that no one can
   change after the lock.
-- **No reaction-time bias.** Unlike the old reflex duel, latency cannot make
-  one player faster. The 5-second window is generous; the decision is the
-  skill.
+- **No timing bias.** Latency cannot make one player faster. The 5-second
+  window is generous; the decision is the skill.
 - **Ties are honest.** Tie = replay, energy stays spent, no hidden re-roll, and
   the copy says exactly that. No "almost won" framing.
 - **Loss explainability.** The reveal always shows the rule that decided the
   round ("Charge breaks Guard"). A loss should feel like a readable mistake,
   not bad luck.
-- **Bets are visible but not loud.** Stake and prize are shown in mono at
-  `text-display-md` before entry; during the duel they stay small and static
-  in the header strip. Never animate the pot during a decision — it distracts
-  and can feel manipulative.
+- **Rewards are visible but not loud.** Practice XP is shown in mono at
+  `text-display-md` on the result screen; during the duel the score stays
+  small and static in the header strip. Never animate rewards during a
+  decision — it distracts.
 
 ### 8.3 Creating anticipation at lock and reveal
 
@@ -416,23 +412,22 @@ No gameplay files in this chat. In the next chat:
    c. lobby / dashboard / profile,
    d. new duel screen (built with tokens from the start).
 5. **Replace raw palette classes in batches** (zinc → surface/ink/line,
-   emerald → win or brand per table, sky → pulsar, amber → stake/warn,
-   rose/red → loss/danger, purple → quasar). Isolate wallet brand colours in
-   `ConnectWallet.tsx` into a constant map and leave them alone.
+   emerald → win or brand per table, sky → pulsar, amber → warn,
+   rose/red → loss/danger, purple → quasar).
 6. **Add a guard**: an ESLint rule or a vitest check that fails if raw
    `zinc|emerald|sky|amber|rose|purple` colour utilities appear in `src/`
-   outside an allowlist (wallet brand map, cosmic canvas gradients).
+   outside an allowlist (cosmic canvas gradients).
 7. **Merge the three cosmic canvases** into one `CosmicField` component with a
    `variant: 'landing' | 'backdrop'` and a `paused` prop; run at most one
    canvas on the duel screen, and pause it when the tab is hidden.
 8. **Trim the font request** to the weights actually used and re-test the
    pre-boot language script.
-9. **Checks**: `bun run lint`, `bun run test:unit`, and a contrast script that
+9. **Checks**: `npm run lint`, `npm run test:unit`, and a contrast script that
    checks `ink-2`, `ink-3`, move colours and energy colour against `#000000`.
    Update test fixtures that assert old pixel sizes or colour classes.
 10. **RTL pass** on the new duel HUD: verify the 2×2 move grid, energy strips
     and score bar mirror correctly in `fa` and `ar`; keep LTR lock only on
-    brand, wallet address and numbers.
+    brand and numbers.
 
 ---
 
@@ -444,6 +439,6 @@ No gameplay files in this chat. In the next chat:
   or count as void after one replay? The rules say ties replay the same round;
   the UI needs a minimum energy case (0 energy = only Attack/Guard available,
   which can still win).
-- Should the 5-second window be configurable per stake tier or fixed?
+- Should the 5-second window be configurable, or fixed?
 - Final names for the "clash" glyph and the "sealed" state are UI copy and need
   translation keys in five languages.

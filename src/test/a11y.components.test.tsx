@@ -1,9 +1,8 @@
 /**
- * axe sweep over the components (plan item 8.13).
+ * axe sweep over the components.
  *
- * The phase-8 exit gate is "axe: zero critical/serious violations". Each case
- * renders the real component with the minimum mocks its own tests already use,
- * then asserts the sweep is clean.
+ * Each case renders the real component with the minimum mocks its own tests
+ * already use, then asserts the sweep is clean.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, cleanup } from '@testing-library/react';
@@ -26,32 +25,8 @@ vi.mock('../lib/sound', () => ({
   },
 }));
 
-vi.mock('../lib/realWeb3', () => ({
-  realWeb3Manager: {
-    getAccount: () => ({ address: '', connected: false }),
-    subscribeGlobalMatches: () => () => {},
-    getActiveEip1193Provider: () => null,
-    lastWcUri: null,
-    onWcUri: () => () => {},
-    prepareWalletConnect: vi.fn(),
-  },
-}));
-
-const storeState = vi.hoisted(() => ({
-  identityLockedReason: '',
-  wallet: { connected: false, address: '', balance: 0 },
-  stats: { balance: 0, balanceUnknown: true },
-  history: [] as unknown[],
-}));
-
-vi.mock('../store/usePulsarStore', () => ({
-  usePulsarStore: () => ({ ...storeState }),
-}));
-
 import { EligibilityGate } from '../components/EligibilityGate';
 import { AppHeader } from '../components/AppHeader';
-import { IdentityLockBanner } from '../components/IdentityLockBanner';
-import { ConnectWallet } from '../components/ConnectWallet';
 import { BottomNav } from '../components/BottomNav';
 import { LanguageSelector } from '../components/LanguageSelector';
 
@@ -63,7 +38,7 @@ async function expectClean(node: HTMLElement, label: string) {
   expect(found, `${label}\n${describeViolations(found)}`).toEqual([]);
 }
 
-describe('axe sweep — components (plan item 8.13)', () => {
+describe('axe sweep — components', () => {
   beforeEach(() => {
     localStorage.clear();
   });
@@ -75,8 +50,6 @@ describe('axe sweep — components (plan item 8.13)', () => {
     const { container } = render(<EligibilityGate />);
     await expectClean(container, 'EligibilityGate');
   });
-
-
 
   it('BottomNav', async () => {
     const { container } = render(<BottomNav currentPath="/lobby" onNavigate={() => {}} />);
@@ -92,21 +65,4 @@ describe('axe sweep — components (plan item 8.13)', () => {
     const { container } = render(<AppHeader onNavigate={() => {}} />);
     await expectClean(container, 'AppHeader');
   });
-
-
-  it('IdentityLockBanner (locked)', async () => {
-    storeState.identityLockedReason = 'Finish your live match first.';
-    const { container } = render(<IdentityLockBanner />);
-    await expectClean(container, 'IdentityLockBanner');
-    storeState.identityLockedReason = '';
-  });
-
-  // Audit 2026-10-13: these two were stubbed out in the PAGE sweep and absent
-  // here, so nothing ever audited them.
-  it('ConnectWallet (closed)', async () => {
-    const { container } = render(<ConnectWallet />);
-    await expectClean(container, 'ConnectWallet');
-  });
-
-
 });

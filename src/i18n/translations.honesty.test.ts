@@ -42,7 +42,7 @@ const FORBIDDEN: Array<{ pattern: RegExp; why: string }> = [
 
 describe('i18n honesty (C-02b)', () => {
   it('loads the translation table it is checking', () => {
-    expect(STRINGS.length).toBeGreaterThan(1000);
+    expect(STRINGS.length).toBeGreaterThan(500);
   });
 
   it.each(FORBIDDEN)('never ships "$pattern" in any locale', ({ pattern, why }) => {

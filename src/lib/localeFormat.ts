@@ -7,21 +7,21 @@
  * Why not "format numbers in the user's locale"? Because the rest of the screen
  * cannot follow:
  *
- *  - amounts, XP and reaction times sit beside a wallet address, a transaction
- *    hash and a `font-mono` column, all of which are Latin by necessity;
+ *  - XP, levels and round counters stay Latin monospace across all languages.
+ *    They sit beside a `font-mono` column, which is Latin by necessity;
  *  - `toLocaleString()` with no argument reads the BROWSER's locale, not the
  *    app's language. A Persian-speaking user on an English browser got Latin
  *    digits, the same user on a Persian browser got `۱٬۲۳۴` — in the same
  *    position in the same table. That is not localisation, it is a coin flip;
  *  - Persian (۰-۹, U+06F0) and Arabic-Indic (٠-٩, U+0660) digits are different
- *    code points from each other, so a number copy-pasted out of the UI into a
- *    block explorer or a support ticket is a different string.
+ *    code points from each other, so a number copy-pasted out of the UI is a
+ *    different string.
  *
  * So the choice is not "localised vs. not localised"; it is "one numeral system
  * the whole product agrees on" vs. "two systems on one screen". The audit chose
- * the first and converted the 35 translation strings that still used Persian or
- * Arabic digits (see docs/I18N-AUDIT.md §4). If that decision is ever reversed,
- * it must be reversed in THIS file for every number at once — not per string.
+ * the first and keeps every translation string on Latin digits. If that
+ * decision is ever reversed, it must be reversed in THIS file for every number
+ * at once — not per string.
  */
 
 const NUMBER = new Intl.NumberFormat('en-US', {

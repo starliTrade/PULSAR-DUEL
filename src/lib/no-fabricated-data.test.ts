@@ -8,7 +8,7 @@
  * is banned is a random number presented to the player as a MEASUREMENT or a
  * MONEY value — the M32 class, which shipped in four places:
  *
- *   - a random leaderboard address and a random "earned USDT";
+ *   - a random leaderboard address and a random "earned XP";
  *   - a fabricated 180ms/185ms reaction time when a match had none;
  *   - a random "Network latency: 14-22ms" in the header;
  *   - a random "{n}ms Global Sync" ping on the hero.
@@ -38,7 +38,7 @@ const ALLOWED: Record<string, string> = {
 };
 
 /** A name that reads like a measurement or money must never come from random. */
-const FABRICATION_SHAPED = /(ping|latency|rtt|earn|prize|balance|payout|address|usdt|winnings)/i;
+const FABRICATION_SHAPED = /(ping|latency|rtt|earn|xp|level|address|winnings)/i;
 
 /**
  * The code lines only — a comment that MENTIONS `Math.random()` (this gate's own
@@ -108,13 +108,13 @@ describe('no fabricated data (plan item 9.7)', () => {
     // "185ms"). A bare measurement in a JSX text node must be a documented
     // constant, not a value that reads as a live measurement.
     //
-    // `0 USDT` (practice stakes nothing) is the one legitimate case.
-    const ALLOWED_LITERALS = new Set(['0 USDT']);
+    // Practice has no currency; nothing is exempt.
+    const ALLOWED_LITERALS = new Set<string>([]);
     const offenders: string[] = [];
     for (const rel of sourceFiles()) {
       if (!rel.endsWith('.tsx')) continue;
       const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-      for (const m of src.matchAll(/>\s*([0-9]+(?:\.[0-9]+)?\s*(?:ms|%|USDT|XP))\s*</g)) {
+      for (const m of src.matchAll(/>\s*([0-9]+(?:\.[0-9]+)?\s*(?:ms|%|XP))\s*</g)) {
         const value = m[1];
         if (ALLOWED_LITERALS.has(value)) continue;
         offenders.push(`${rel}:${src.slice(0, m.index).split('\n').length} "${value}"`);

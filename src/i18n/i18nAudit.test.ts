@@ -145,13 +145,11 @@ describe('user-visible copy goes through the dictionary', () => {
   // language. Anything else written as a literal in JSX is an untranslated
   // string, whether or not it looks like one.
   const ALLOWED = new Set([
-    'USDT',
     'XP',
     'EVM',
     'PULSAR',
     'Lv',
     'ms',
-    'WalletConnect',
     'Settings',
     'iOS',
     'Android',
@@ -181,7 +179,7 @@ describe('user-visible copy goes through the dictionary', () => {
             .map((w) => w.replace(/[^A-Za-z]/g, ''))
             .filter((w) => w && !ALLOWED.has(w));
           if (stripped.length === 0) continue;
-          // A single ALLOWED token with punctuation (`USDT`, `XP:`) is fine.
+          // A single ALLOWED token with punctuation (`XP:`) is fine.
           offenders.push(`${file.path}:${idx + 1}  ${text}`);
         }
       });
@@ -221,20 +219,6 @@ describe('user-visible copy goes through the dictionary', () => {
     }
   });
 
-  it('the wallet-connect sheet does not force a direction over translated copy', () => {
-    const wallet = FILES.find((f) => f.path === 'components/ConnectWallet.tsx');
-    expect(wallet).toBeDefined();
-    const sheet = wallet!.lines.join('\n');
-    // `direction: 'ltr'` is correct on numeric rows and address fragments; it is
-    // wrong on a container that holds ~25 translated strings.
-    const forced = sheet.match(/style=\{\{\s*direction:\s*'ltr'\s*\}\}/g) ?? [];
-    // Two remain, both identity rows: the player tag + level, and the chain name
-    // + chain id. Their content is Latin by construction (a player id, "Lv.7",
-    // "Polygon Amoy", "80002"); a direction flip there would reorder glyphs
-    // without changing a single word. Counted rather than allowlisted by line so
-    // an addition anywhere in the file fails.
-    expect(forced.length, 'a new forced-LTR block appeared in the wallet sheet').toBe(2);
-  });
 });
 
 describe('RTL layout uses logical sides', () => {

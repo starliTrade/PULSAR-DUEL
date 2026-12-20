@@ -1,8 +1,8 @@
 {
   "id": "/?source=pwa",
-  "name": "PULSAR — Reaction Duel",
+  "name": "PULSAR DUEL — Hidden-Choice Duel",
   "short_name": "PULSAR",
-  "description": "Best-of-three reaction duels with real USDT stakes, settled by a non-custodial escrow contract.",
+  "description": "Practice the hidden-choice duel: Attack, Guard, Feint or Charge. First to two wins. No stake, no payout, no ranking.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

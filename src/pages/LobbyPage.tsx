@@ -16,9 +16,8 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({ onNavigate }) => {
   const { t } = useLanguage();
   const { stats } = usePulsarStore();
 
-  // A real estimate: the engine's base victory award for a win, at the
-  // player's current XP. Shown as potential, never as a promise.
-  const practiceWinXP = XPSystem.calculateMatchXP('win', 0, 250, stats.xp ?? 0).totalAwardedXP;
+  // A real estimate: the engine's base victory award at the player's current XP.
+  const practiceWinXP = XPSystem.calculateMatchXP('win', stats.xp ?? 0, 0).totalAwardedXP;
 
   const startTraining = () => {
     sounds.playClick();
@@ -63,16 +62,16 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({ onNavigate }) => {
 
         <div className="grid grid-cols-3 divide-x divide-line-1 text-center py-3 px-2">
           <div className="px-1">
-            <div className="text-meta uppercase text-ink-3">{t('yourStake')}</div>
-            <div className="text-h3 font-mono text-ink mt-0.5">0 USDT</div>
+            <div className="text-meta uppercase text-ink-3">{t('lobbyFormat')}</div>
+            <div className="text-h3 font-mono text-ink mt-0.5">{t('bestOfThree')}</div>
           </div>
           <div className="px-1">
-            <div className="text-meta uppercase text-ink-3">{t('potentialPrize')}</div>
+            <div className="text-meta uppercase text-ink-3">{t('lobbyReward')}</div>
             <div className="text-h3 font-mono text-pulsar-300 mt-0.5">+{practiceWinXP} XP</div>
           </div>
           <div className="px-1">
-            <div className="text-meta uppercase text-ink-3">{t('settlement')}</div>
-            <div className="text-h3 text-ink mt-0.5">{t('bestOfThree')}</div>
+            <div className="text-meta uppercase text-ink-3">{t('lobbyMode')}</div>
+            <div className="text-h3 text-ink mt-0.5">{t('duelPracticeLabel')}</div>
           </div>
         </div>
 

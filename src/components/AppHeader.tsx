@@ -1,19 +1,8 @@
-import React, { lazy, Suspense } from 'react';
+import React from 'react';
 import { PulsarStarIcon } from './PulsarLogo';
 import { LanguageSelector } from './LanguageSelector';
 import { cn } from '../lib/utils';
 import { useLanguage } from '../i18n/LanguageContext';
-
-// Audit-#5 item 10: the wallet stack (Reown/AppKit + ethers) is ~1MB gzipped
-// and was loaded on EVERY page via the header. Lazy-load it so the initial
-// bundle carries only a tiny placeholder; the real button streams in when the
-// chunk resolves.
-const ConnectWallet = lazy(() =>
-  import('./ConnectWallet').then((m) => ({ default: m.ConnectWallet }))
-);
-const WalletSlotFallback = () => (
-  <div className="h-9 w-24 rounded-full bg-surface-3 animate-pulse" aria-hidden="true" />
-);
 
 interface AppHeaderProps {
   onNavigate: (path: string) => void;
@@ -27,13 +16,6 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   maxWidthClass = 'max-w-md',
 }) => {
   const { t } = useLanguage();
-  // Audit 2026-10-13 — HONESTY: this header used to render
-  // `Math.floor(14 + Math.random() * 8)` every four seconds as "Network latency:
-  // Nms · Polygon Escrow Node". A random number presented as a measurement, on
-  // every page, with a node it never contacted. Removed rather than faked: a
-  // real reading would need a session and a round-trip measurement, and the
-  // header has neither. (`measureServerRttMs` measures the real value at queue
-  // time, where it is actually used.)
 
   return (
     <header
@@ -46,16 +28,13 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
         className
       )}
     >
-      {/* Left side: Brand Logo + Standard Gap + Dark Flag Selector */}
-      <div className="flex items-center gap-2 h-8 shrink-0 select-none" dir="ltr" style={{ direction: 'ltr' }}>
-        {/* Clickable Brand Unit (Star Box + PULSAR Text) */}
+      <div className="flex items-center gap-2 h-8 shrink-0 select-none">
         <button
           type="button"
           onClick={() => onNavigate('/')}
           className="brand-logo-unit inline-flex items-center gap-2 select-none cursor-pointer group focus:outline-none h-8 p-0 m-0 border-0 bg-transparent"
           title={t('titlePulsarArena')}
         >
-          {/* Star Icon Box - Original Aesthetic, rounded-xl and glow */}
           <div className="w-8 h-8 rounded-xl shrink-0 flex items-center justify-center transition-all duration-[var(--dur-base)] overflow-hidden bg-surface-1/65 backdrop-blur-2xl border border-line-1 group-hover:border-line-3 shadow-modal shadow-inset-top relative">
             <div
               className="absolute inset-0 opacity-20 pointer-events-none"
@@ -66,7 +45,6 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
             <PulsarStarIcon size={22} />
           </div>
 
-          {/* PULSAR Typography - Protected with absolute fixed metrics */}
           <span
             data-brand-logo="true"
             className="brand-logo-text text-sm font-bold tracking-tight text-ink group-hover:text-ink-2 transition-colors select-none"
@@ -82,20 +60,10 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
           </span>
         </button>
 
-        {/* Clean subtle divider */}
         <div className="w-px h-3 bg-line-1 mx-0.5 shrink-0 self-center" />
 
-        {/* Darker, 2-sizes smaller Language Selector */}
         <LanguageSelector />
-      </div>
-
-      {/* Right side: Latency Meter + Connect Wallet Button */}
-      <div className="flex items-center gap-1.5 h-8 shrink-0" dir="ltr" style={{ direction: 'ltr' }}>
-        <Suspense fallback={<WalletSlotFallback />}>
-          <ConnectWallet compact />
-        </Suspense>
       </div>
     </header>
   );
 };
-

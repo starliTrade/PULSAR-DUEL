@@ -34,8 +34,8 @@ const sizeConfig = {
  */
 export const AVATAR_STAGES = [
   { lvl: 1, name: 'Novice Duelist', colorName: 'Platinum White', description: 'Clean metallic baseline' },
-  { lvl: 11, name: 'Veteran Clash', colorName: 'Emerald Matrix', description: 'Reaction & speed hardened' },
-  { lvl: 26, name: 'Cyber Master', colorName: 'Solar Amber Gold', description: 'Apex reflex unlocked' },
+  { lvl: 11, name: 'Veteran Clash', colorName: 'Emerald Matrix', description: 'Reads and resolves sharpened' },
+  { lvl: 26, name: 'Cyber Master', colorName: 'Solar Amber Gold', description: 'Apex reads unlocked' },
   { lvl: 50, name: 'Apex Predator', colorName: 'Electric Sky Blue', description: 'Signature Pulsar star' },
   { lvl: 75, name: 'Grandmaster Pulsar', colorName: 'Hyper Blue-Violet', description: 'Singularity quantum tier' },
 ];
@@ -109,13 +109,13 @@ export function getAvatarTier(level: number): {
         coreColor: '#fef3c7',
         beamColor1: '#fbbf24',
         beamColor2: '#d97706',
-        border: 'border-stake/30 hover:border-stake/50',
+        border: 'border-warn/30 hover:border-warn/50',
         bg: 'bg-surface-1/65 backdrop-blur-2xl',
         glowShadow: 'shadow-[0_8px_32px_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.06),0_0_15px_rgba(251,191,36,0.18)]',
-        text: 'text-stake',
-        badgeBg: 'bg-stake/15 border-stake/40',
-        badgeText: 'text-stake',
-        ringColor: 'ring-stake/30',
+        text: 'text-warn',
+        badgeBg: 'bg-warn/15 border-warn/40',
+        badgeText: 'text-warn',
+        ringColor: 'ring-warn/30',
         hex: '#fbbf24',
       },
     };

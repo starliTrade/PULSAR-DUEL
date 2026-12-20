@@ -14,7 +14,7 @@ interface ErrorBoundaryState {
 /**
  * Audit #11 M3 — the app had NO Error Boundary: one runtime error in any
  * lazy route unmounted the whole tree into a silent blank screen (worse on
- * the game route, where the match settles server-side anyway). This catches
+ * the game route). This catches
  * render/lifecycle errors, reports them to the existing monitoring hook
  * (Sentry DSN when configured), and offers a themed recovery card.
  */
@@ -62,11 +62,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
  * boundary cannot, which is why its copy was hardcoded English in an app that
  * ships five languages.
  */
-const ErrorFallback: React.FC<{ message: string; onReload: () => void; onBack: () => void }> = ({
-  message,
-  onReload,
-  onBack,
-}) => {
+const ErrorFallback = ({ message, onReload, onBack }: { message: string; onReload: () => void; onBack: () => void }) => {
   const { t } = useLanguage();
   return (
         <div className="min-h-screen bg-abyss text-ink flex items-center justify-center p-6 font-sans">
