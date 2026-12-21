@@ -148,6 +148,7 @@ program
 ├── epoch(n)          append-only epoch record
 ├── account(wallet)   one spent state per wallet
 ├── claim(kind,id,p)  one consumed claim per payable item
+├── match_settlement  one immutable settlement record per match
 ├── freeze_evidence   one used evidence hash per wallet
 └── dispute           open/closed dispute marker for freeze renewal
 ```
@@ -161,10 +162,14 @@ program
 | Epoch `n` | `["epoch", u64_le(n)]` | Program | `anchor_epoch` | Never |
 | Account state `w` | `["account", w]` | Program | `credit`, `withdraw` with credit prefix, `exit`, `freeze` | Never |
 | Claim | `["claim", kind_u8, id, payee]` | Program | `withdraw`, `exit` | Never |
+| Match settlement | `["match_settlement", match_id]` | Program | `withdraw` (first match payout) | Never |
 | Freeze evidence | `["freeze_evidence", w, evidence_hash]` | Program | `freeze` | Never |
 | Dispute | `["dispute", w, dispute_id]` | Program | `open_dispute` | Never (status becomes closed) |
 
-`kind_u8`: `0 = match_payout`, `1 = withdrawal`, `2 = exit`.
+`kind_u8`: `0 = match_payout`, `1 = withdrawal`, `2 = exit`. This is the one
+unified kind enum used by the Claim PDA seed, the receipt `kind` field, the
+`withdraw` instruction and every other reference in this document. No other
+numbering is used.
 `id`: `match_id` for match payouts, random 32-byte withdrawal ID for
 withdrawals, leaf hash for exits.
 
@@ -308,6 +313,76 @@ before the token transfer and is never closed.
 | `new_balance` | u64 | State balance after the payout (0 for exit) |
 | `source_epoch` | u64 | Latest epoch for exit; 0 for other kinds |
 | `slot` | u64 | Slot of creation |
+
+### 4.5.1 Match settlement
+
+One PDA per `match_id`. It is the single, immutable settlement record for one
+match. It is created by the first valid match-payout `withdraw` for that
+`match_id` and is never closed or changed in its economic identity. It binds
+the match identity on-chain, so that a second receipt with changed players,
+result, stake, fee, ruleset, transcript or payout list is rejected.
+
+| Field | Type | Notes |
+|---|---|---|
+| `version` | u8 | 1 |
+| `bump` | u8 | Match settlement PDA bump |
+| `match_id` | [32] | Must equal PDA seed; non-zero |
+| `player_a` | Pubkey | Non-zero |
+| `player_b` | Pubkey | Non-zero and distinct from `player_a` |
+| `stake` | u64 | Per-player stake; `> 0` |
+| `result` | u8 | 0 win_a, 1 win_b, 2 draw |
+| `fee` | u64 | Match fee (0 on draw) |
+| `ruleset_hash` | [32] | Non-zero |
+| `transcript_hash` | [32] | Non-zero |
+| `payouts_hash` | [32] | SHA-256 of the canonical payout list in the receipt; non-zero |
+| `paid_bitmap` | u8 | Bit 0 = player A paid, bit 1 = player B paid (only the beneficiaries that the result requires are ever set) |
+| `status` | u8 | 0 open/partial, 1 complete |
+
+`payouts_hash` is computed as
+`SHA-256("pulsar-payouts-v1" || payout_count_u8 || for each payout: payee[32] || amount_u64_le || reason_u8)`.
+
+Canonical order: the payouts are hashed in the order they appear in the
+receipt payout list, and that order is fixed by result. Win has exactly one
+payout (the winner). Draw has exactly two payouts, `player_a` first and
+`player_b` second. A list with the same economic content in a different
+order hashes differently and is rejected by E70. Serialization, the receipt
+builder and the tests must all use this order.
+
+Lifecycle:
+
+1. The record does not exist before the first valid match payout.
+2. The first valid `withdraw` with `kind = match_payout` (0) creates it and
+   writes the identity fields from the receipt. `paid_bitmap = 0`,
+   `status = 0`.
+3. The same `withdraw` then creates the claim PDA, applies the state transition,
+   sets the beneficiary's bit in `paid_bitmap`, and transfers USDC.
+4. A later `withdraw` for the same `match_id` must load the record and verify
+   every identity field equals the receipt. A mismatch fails.
+5. A later `withdraw` for a beneficiary whose bit is already set fails
+   (duplicate payout).
+6. Win completes after the single winner is paid: set that bit and
+   `status = 1`.
+7. Draw completes only after both players are paid: set both bits and
+   `status = 1`. A draw with only one payout leaves `status = 0`.
+8. The record stores no `nonce`, `expiry`, `issued_at` or epoch. A reissued
+   receipt (new nonce, expiry, issued_at, epoch) is accepted when its identity
+   matches. The claim PDA still blocks a second payout to the same payee.
+
+Concurrency: two transactions that both try to create the `match_settlement`
+for the same `match_id` cannot both succeed in creating it. Solana serialises
+access to the PDA; the first transaction creates it, the second loads the
+existing record and verifies identity and the `paid_bitmap` bit. If the two
+receipts carry the same identity, both payouts can proceed (different bits).
+If a beneficiary's bit is already set, the second fails with E70. Tests must
+cover the simultaneous-first-payout case.
+
+Cost: the record is never closed. It is approximately 221 bytes including the
+8-byte Anchor discriminator. It is rent-exempt, so each match permanently
+locks a small amount of SOL for rent. This is a per-match cost, not a
+per-user cap.
+
+The record depends on no receipt timing. It depends only on the economic
+identity of the match.
 
 ### 4.6 Freeze evidence
 
@@ -670,7 +745,7 @@ Neither the credit prefix nor the withdrawal is blocked by pause.
 |---|---|---|
 | prefix | ASCII | `"pulsar-receipt-v1"` (17 bytes, no NUL) |
 | `receipt_version` | u8 | 1 |
-| `kind` | u8 | 1 match payout, 2 withdrawal |
+| `kind` | u8 | 0 match payout, 1 withdrawal |
 | `mint` | [32] | Must equal config mint |
 | `id` | [32] | Match ID or withdrawal ID; non-zero |
 | `player_a` | [32] | Player A; zero for withdrawal |
@@ -697,12 +772,26 @@ Checks:
   trailing bytes;
 - `mint == config.mint`;
 - `now_ts <= expiry + RECEIPT_CLOCK_TOLERANCE_SECS`;
-- `kind` is 1 or 2;
+- `kind` is 0 or 1;
 - **match payout:** `result` is 0, 1 or 2; players are non-zero and distinct;
   `ruleset_hash` and `transcript_hash` are non-zero; `id` is non-zero. Win:
-  one payout, reason 1, payee is the winner (`player_a` or `player_b`). Draw:
-  one payout to either player, or two payouts to exactly both players; reason
-  2. No duplicate payee. The amount is `> 0` and `<= MAX_MATCH_PAYOUT`.
+  exactly one payout, reason 1, payee is the winner (`player_a` or
+  `player_b`). Draw: exactly two payouts, one to `player_a` and one to
+  `player_b`, reason 2. No duplicate payee. The amount is `> 0` and
+  `<= MAX_MATCH_PAYOUT`.
+- **match settlement:** when `kind == 0` (match payout), load or create the
+  `match_settlement` PDA `["match_settlement", id]`:
+  - if absent, create it from the receipt identity (players, stake, result,
+    fee, ruleset hash, transcript hash, payouts hash); set `paid_bitmap = 0`,
+    `status = 0`;
+  - if present, every identity field must equal the receipt and the computed
+    `payouts_hash`; otherwise fail;
+  - if the beneficiary's bit in `paid_bitmap` is already set, fail (duplicate
+    payout);
+  - after a successful payout, set that beneficiary's bit; set `status = 1`
+    when all required payouts are done (win: one; draw: both).
+  - the record stores no nonce, expiry, issued_at or epoch, so a reissued
+    receipt with the same identity is accepted.
 - **withdrawal:** result is 255; players, stake, fee, ruleset hash and
   transcript hash are zero; one payout, reason 3, amount `> 0`, no maximum;
   payee is the wallet; `id` is non-zero.
@@ -722,18 +811,36 @@ Checks:
 - destination token account is the USDC associated token account of `wallet`;
   vault and token program are correct.
 
-Order: create claim; write state; transfer USDC to the destination; emit
+Order: when `kind == 0` (match payout), create or load and verify
+`match_settlement`; create claim; write state; update `paid_bitmap` and
+`status` on `match_settlement`; transfer USDC to the destination; emit
 `WithdrawEvent`. All steps are one instruction and one transaction. A token
-failure rolls all of them back.
+failure, or any check failure, rolls all of them back, including the
+`match_settlement` creation and the bitmap update.
 
 For a draw receipt with two payouts, the same receipt body is used once for
 each payee. Each call has its own signed transition (different wallet state)
-and its own claim PDA. A second call for the same payee fails on the claim.
+and its own claim PDA. The `match_settlement` record is created by the first
+of the two and verified by the second. A second call for the same payee fails
+on the claim PDA and on the `paid_bitmap` bit. A draw with only one payout
+leaves `match_settlement.status = 0` until the second payout succeeds.
 
 Limits: the program checks the structural rules above and the 19.60 per-match
 bound. It does not check the 2% fee formula, stake tiers, transcript replay,
 the leaf set or solvency. The two signers attest those under Settlement 7.5
 and 7.6; a public verifier checks them from published data.
+
+Economic boundary: the contract enforces structure only. It checks payout
+count, payee set, no duplicate payee, amount `> 0` and `<= MAX_MATCH_PAYOUT`,
+distinct non-zero players and a valid result. It does NOT check that the fee
+is 2% of the pool, that stake values are in the allowed tiers, or that a
+Draw refund equals the stake. For a Draw, the contract checks that there are
+exactly two payouts to `player_a` and `player_b`; it does not check that each
+amount equals `stake`. Those economic checks are signer attestations and are
+verified by the public verifier against the published transcript. A receipt
+that passes the structural checks but carries wrong economic amounts is
+rejected only if a signer or the verifier rejects it; the contract accepts
+it.
 
 Errors: E69, E05, E16, E23, E24, E25, E26, E27, E28, E29, E17, E18,
 E19, E20, E21, E22, E30, E31, E45, E46 (only without credit prefix), E09, E10,
@@ -1068,8 +1175,9 @@ all account writes, account creations, token transfers and program events in
 that transaction revert. The program relies on this and also uses
 checks-effects-interactions:
 
-1. check signatures, roles, state, freeze, claim and receipt;
-2. create claim and write state;
+1. check signatures, roles, state, freeze, claim, receipt and, for match
+   payouts, `match_settlement`;
+2. create or verify `match_settlement`, create claim and write state;
 3. call the token transfer;
 4. emit the event.
 
@@ -1116,6 +1224,8 @@ instruction. "Paid(w)" and "C(w)" are as defined in Settlement 8.6.
 | I13 | Pause blocks `deposit` only. It never blocks `credit`, `withdraw`, `exit`, anchor, freeze, release or admin. |
 | I14 | Exit mode is one-way. No instruction clears it. |
 | I15 | No admin instruction sets an epoch, root, account state, claim or freeze. |
+| I16 | For a given `match_id`, at most one `match_settlement` record exists, and every match payout for that `match_id` references it with identical identity fields. The record is never closed or mutated in its identity. |
+| I17 | A win match pays exactly one beneficiary; a draw match pays exactly two distinct beneficiaries (one per player). No beneficiary is paid twice for the same `match_id`. |
 
 I2 covers the vault token flow. I8 is the per-account payment invariant. It is
 checked by a state-machine test that instruments total paid per wallet; the
@@ -1156,7 +1266,7 @@ The program maps the names below in order to custom error values starting at
 | E21 | INSUFFICIENT_BALANCE | Withdrawal amount is greater than `prev_balance` |
 | E22 | MATH_OVERFLOW | Checked addition, subtraction or conversion overflows |
 | E23 | RECEIPT_VERSION | Receipt version is not 1 |
-| E24 | RECEIPT_KIND | Receipt kind is not 1 or 2, or does not match the instruction |
+| E24 | RECEIPT_KIND | Receipt kind is not 0 or 1, or does not match the instruction |
 | E25 | RECEIPT_MINT | Receipt mint is not config mint |
 | E26 | RECEIPT_EXPIRED | `now_ts > expiry + tolerance` |
 | E27 | RECEIPT_STRUCTURE | Wrong result/reason/payout count/payee set, zero transcript or ruleset hash, zero players or equal players, trailing bytes, or bad length |
@@ -1202,6 +1312,7 @@ The program maps the names below in order to custom error values starting at
 | E67 | ACCOUNT_WALLET_MISMATCH | Account state wallet field is not the passed wallet |
 | E68 | INVALID_ACTION_TYPE | Unknown admin action type |
 | E69 | ED25519_AUTH_INVALID | Missing/earlier Ed25519 instruction, wrong signature count, invalid message layout, domain/program mismatch, or signature keys not from one active set |
+| E70 | MATCH_SETTLEMENT_MISMATCH | A match payout's `match_settlement` record exists and an identity field (players, stake, result, fee, ruleset hash, transcript hash or payouts hash) differs from the receipt, or the beneficiary's `paid_bitmap` bit is already set |
 
 ## 12. Admin, upgrade and abuse limits
 
@@ -1275,27 +1386,42 @@ Setup: latest root leaf `(s, b)`, state `(s, b)`.
    `seq = s+1` and old balance `b-W` fails E40 against state balance 0; an
    older leaf with state balance 0 fails E41.
 
-### T3. Duplicate claim with the same match ID
+### T3. Duplicate claim and match settlement identity
 
 Setup: win receipt ID `M`, payee `A`, amount `1.96 USDC`.
 
-1. First `withdraw` succeeds. Claim PDA `["claim", 0, M, A]` exists.
-2. Replay the same signed message. Expect E30. No transfer.
+1. First `withdraw` succeeds. Claim PDA `["claim", 0, M, A]` exists and
+   `match_settlement` `["match_settlement", M]` exists with `status = 1`,
+   `paid_bitmap = 1` (bit 0).
+2. Replay the same signed message. Expect E30. No transfer. No change to
+   `match_settlement`.
 3. A mutated payee, amount, nonce or transition invalidates the Ed25519
    message. Expect E69 (or precompile failure).
-4. Draw: receipt with payees `{A, B}`. A and B each succeed once. A third call
-   for A fails E30. A receipt naming a third payee, or both payouts to the
-   same payee, fails E27. A win receipt naming the loser as payee fails E27.
-5. If two payouts to the same payee are placed in one receipt, the receipt is
+4. A second receipt signed by two signers with the same `match_id` but
+   changed `player_a`, `player_b`, `stake`, `result`, `fee`, `ruleset_hash`,
+   `transcript_hash` or `payouts` is rejected on load of the existing
+   `match_settlement`: identity mismatch. Expect E70. No transfer.
+5. Draw: receipt with payees `{A, B}`. A succeeds first: creates
+   `match_settlement` with `status = 0`, `paid_bitmap = 1` (bit 0). B
+   succeeds second: verifies identity, sets bit 1, `status = 1`. A third
+   call for A fails E30 and fails the `paid_bitmap` bit check.
+6. Draw with only one payout in the receipt (one payee) is rejected by E27
+   (receipt structure). Draw with both payouts to the same payee is rejected
+   by E27. A win receipt naming the loser as payee is rejected by E27.
+7. Reissue: an expired receipt is reissued with a new `nonce`, `expiry`,
+   `issued_at` and `epoch` but the same identity. Before payment, the
+   reissued receipt pays successfully and creates the claim. After payment,
+   the reissued receipt fails E30. `match_settlement` is unchanged by the
+   reissue. The record stores no timing fields.
+8. If two payouts to the same payee are placed in one receipt, the receipt is
    rejected by E27. This is the structural guard for the draw case.
 
-Residual: a second receipt signed by two signers with the same `(kind, id)` is
-a signer fault. Within one receipt, the program limits payees to the players
-named in that receipt and the result. It has no record of the true match
-players, so a second signed receipt with changed player or payee fields is
-not detectable on-chain. For withdrawals, a second valid receipt with the same
-ID and a different payee also uses a different claim PDA. The ledger must
-issue one receipt per ID. This is listed in Section 14.
+Residual: for withdrawals (`kind = 1`), the ID is random and there is no
+match record; a second valid receipt with the same ID and a different payee
+still uses a different claim PDA. The ledger must issue one receipt per ID.
+For match payouts, the `match_settlement` record now binds the identity
+on-chain, so a changed-player or changed-payee second receipt is detectable.
+This is listed in Section 14.
 
 ### T4. One account frozen while other accounts withdraw
 
@@ -1364,12 +1490,23 @@ R5 lift rules.
    bound. This is a gap before mainnet revenue operations.
 7. **Receipt identity across one ID.** The claim tuple is `(kind, id, payee)`.
    Two independently signed receipts with the same `(kind, id)` and different
-   payees use different claim PDAs. For match payouts the players named in a
-   receipt are not tied to an on-chain match record. For withdrawals the ID
-   is random. The program therefore blocks replay to the same payee, but not
-   a second receipt with changed player/payee fields. The ledger must issue
-   one receipt per ID. This is a signer/ledger fault, not blocked by the
-   claim PDA.
+   payees use different claim PDAs. For match payouts, the `match_settlement`
+   record (Section 4.5.1) now binds the players, stake, result, fee,
+   ruleset, transcript and payout list on-chain, so a second receipt with
+   changed identity fields is rejected (E70). For withdrawals the ID is
+   random and there is no match record; a second valid receipt with the same
+   ID and a different payee still uses a different claim PDA. The ledger must
+   issue one receipt per ID. This is a signer/ledger fault for withdrawals,
+   not blocked by the claim PDA.
+8. **First result is not validated by the chain.** `match_settlement` blocks
+   a second, contradictory result for the same `match_id` (E70), but it does
+   not prove that the first result was correct. If two signers attest a wrong
+   result and that receipt lands first, it becomes the canonical identity of
+   the match; a later, correct result is rejected. This is an independent
+   signer/trust risk, not closed by the PDA. Mitigations are the published
+   checkpoints, dispute process, operator reserve and the independent
+   adjudicator (open item). It must not be read as "result correctness is
+   solved by match_settlement".
 
 ### 14.2 Open design and implementation items
 

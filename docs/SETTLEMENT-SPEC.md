@@ -356,6 +356,14 @@ re-serialisation, invalidates the signatures.
   for match payouts and a random withdrawal ID for withdrawals. A draw
   therefore yields two payable claims (A's refund, B's refund) but never
   two for one payee.
+- Match settlement: for match payouts, a `match_settlement` PDA with seeds
+  `["match_settlement", match_id]` is created by the first valid payout and
+  binds the players, stake, result, fee, ruleset hash, transcript hash and
+  payout list. Later payouts for the same `match_id` must match it; a
+  changed identity is rejected. The record stores no nonce, expiry or
+  timing, so a reissued receipt (new nonce, new expiry) is accepted when
+  its identity matches. Draw requires exactly two payouts, one per player,
+  in canonical order: `player_a` then `player_b`.
 - The program checks: threshold signatures against the stored signer set,
   `mint`, expiry (`now ≤ expiry` with a small clock tolerance), payee bound
   to claim seeds, per-receipt bound (7.3), targeted-freeze state of the
