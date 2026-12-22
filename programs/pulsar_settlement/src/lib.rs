@@ -1,0 +1,1129 @@
+use anchor_lang::prelude::*;
+use anchor_lang::solana_program::{
+    ed25519_program, system_instruction, sysvar::instructions as instructions_sysvar,
+};
+use anchor_spl::associated_token::get_associated_token_address;
+use anchor_spl::token::{self, Mint, Token, TokenAccount, TransferChecked};
+use sha2::{Digest, Sha256};
+
+declare_id!("3UfkM42kEKmuKG4fnPXQExaT3MipqNoA58FLX1wQPGaG");
+
+pub const MAX_MATCH_PAYOUT: u64 = 19_600_000;
+pub const RECEIPT_CLOCK_TOLERANCE_SECS: i64 = 60;
+pub const SIGNER_THRESHOLD: usize = 2;
+
+#[program]
+pub mod pulsar_settlement {
+    use super::*;
+
+    pub fn initialize(
+        ctx: Context<Initialize>,
+        domain: [u8; 32],
+        signers: [Pubkey; 3],
+    ) -> Result<()> {
+        // distinct non-zero signers
+        for s in signers.iter() {
+            require!(*s != Pubkey::default(), ErrorCode::BadSigners);
+        }
+        require!(
+            signers[0] != signers[1] && signers[0] != signers[2] && signers[1] != signers[2],
+            ErrorCode::BadSigners
+        );
+        require!(domain != [0u8; 32], ErrorCode::BadDomain);
+
+        let config = &mut ctx.accounts.config;
+        config.version = 1;
+        config.bump = ctx.bumps.config;
+        config.domain = domain;
+        config.mint = ctx.accounts.mint.key();
+        config.token_program = ctx.accounts.token_program.key();
+        config.vault = ctx.accounts.vault.key();
+        config.vault_authority = ctx.accounts.vault_authority.key();
+        config.vault_authority_bump = ctx.bumps.vault_authority;
+        config.decimals = ctx.accounts.mint.decimals;
+        require!(config.decimals == 6, ErrorCode::BadMint);
+        config.signer_set_version = 1;
+        config.signers = signers;
+        config.previous_signers = [Pubkey::default(); 3];
+        config.previous_valid_until_ts = 0;
+        config.paused = false;
+        config.exit_mode = false;
+        Ok(())
+    }
+
+    pub fn withdraw(ctx: Context<Withdraw>, auth_ix_index: u8) -> Result<()> {
+        let now_ts = Clock::get()?.unix_timestamp;
+        let now_slot = Clock::get()?.slot;
+        let wallet = ctx.accounts.wallet.key();
+        let config = &ctx.accounts.config;
+
+        // ---------- detached Ed25519 authorization ----------
+        let ix_sysvar = ctx.accounts.instructions.to_account_info();
+        let current_index = instructions_sysvar::load_current_index_checked(&ix_sysvar)?;
+        require!(
+            (auth_ix_index as usize) < current_index as usize,
+            ErrorCode::BadAuthIndex
+        );
+
+        let auth_ix =
+            instructions_sysvar::load_instruction_at_checked(auth_ix_index as usize, &ix_sysvar)?;
+        require_keys_eq!(
+            auth_ix.program_id,
+            ed25519_program::ID,
+            ErrorCode::BadAuthProgram
+        );
+
+        let (message, pubkeys) = parse_ed25519(&auth_ix.data)?;
+        require!(pubkeys.len() == SIGNER_THRESHOLD, ErrorCode::BadSigCount);
+        require!(pubkeys[0] != pubkeys[1], ErrorCode::BadSigners);
+
+        // active signer check (current set)
+        require!(
+            config.signers.contains(&pubkeys[0]),
+            ErrorCode::SignerNotActive
+        );
+        require!(
+            config.signers.contains(&pubkeys[1]),
+            ErrorCode::SignerNotActive
+        );
+
+        // ---------- signed message ----------
+        let program_id = crate::ID;
+        let mut cursor = 0usize;
+        let prefix = b"pulsar-withdraw-v1";
+        require!(message.len() >= prefix.len(), ErrorCode::BadMessage);
+        require!(&message[0..prefix.len()] == prefix, ErrorCode::BadMessage);
+        cursor += prefix.len();
+        // program id
+        require!(cursor + 32 <= message.len(), ErrorCode::BadMessage);
+        let msg_program =
+            Pubkey::try_from(&message[cursor..cursor + 32]).map_err(|_| ErrorCode::BadMessage)?;
+        require_keys_eq!(msg_program, program_id, ErrorCode::BadMessage);
+        cursor += 32;
+        // domain
+        require!(cursor + 32 <= message.len(), ErrorCode::BadMessage);
+        let msg_domain: [u8; 32] = message[cursor..cursor + 32]
+            .try_into()
+            .map_err(|_| ErrorCode::BadMessage)?;
+        require!(msg_domain == config.domain, ErrorCode::BadDomain);
+        cursor += 32;
+        // wallet
+        require!(cursor + 32 <= message.len(), ErrorCode::BadMessage);
+        let wallet_key =
+            Pubkey::try_from(&message[cursor..cursor + 32]).map_err(|_| ErrorCode::BadMessage)?;
+        require_keys_eq!(wallet_key, wallet, ErrorCode::WalletMismatch);
+        cursor += 32;
+        // receipt_len u16
+        require!(cursor + 2 <= message.len(), ErrorCode::BadMessage);
+        let receipt_len =
+            u16::from_le_bytes(message[cursor..cursor + 2].try_into().unwrap()) as usize;
+        cursor += 2;
+        require!(cursor + receipt_len <= message.len(), ErrorCode::BadMessage);
+        let receipt_bytes = &message[cursor..cursor + receipt_len];
+        cursor += receipt_len;
+        // credit_flag
+        require!(cursor + 1 <= message.len(), ErrorCode::BadMessage);
+        let credit_flag = message[cursor];
+        cursor += 1;
+        // credit prefix
+        let mut c_prev_seq = 0u64;
+        let mut c_prev_balance = 0u64;
+        let mut c_new_seq = 0u64;
+        let mut c_new_balance = 0u64;
+        if credit_flag == 1 {
+            require!(cursor + 32 <= message.len(), ErrorCode::BadMessage);
+            c_prev_seq = u64::from_le_bytes(message[cursor..cursor + 8].try_into().unwrap());
+            cursor += 8;
+            c_prev_balance = u64::from_le_bytes(message[cursor..cursor + 8].try_into().unwrap());
+            cursor += 8;
+            c_new_seq = u64::from_le_bytes(message[cursor..cursor + 8].try_into().unwrap());
+            cursor += 8;
+            c_new_balance = u64::from_le_bytes(message[cursor..cursor + 8].try_into().unwrap());
+            cursor += 8;
+        } else {
+            require!(credit_flag == 0, ErrorCode::BadCreditFlag);
+        }
+        // w fields
+        require!(cursor + 32 <= message.len(), ErrorCode::BadMessage);
+        let w_prev_seq = u64::from_le_bytes(message[cursor..cursor + 8].try_into().unwrap());
+        cursor += 8;
+        let w_prev_balance = u64::from_le_bytes(message[cursor..cursor + 8].try_into().unwrap());
+        cursor += 8;
+        let w_new_seq = u64::from_le_bytes(message[cursor..cursor + 8].try_into().unwrap());
+        cursor += 8;
+        let w_new_balance = u64::from_le_bytes(message[cursor..cursor + 8].try_into().unwrap());
+        cursor += 8;
+        require!(cursor == message.len(), ErrorCode::BadMessage);
+
+        // ---------- receipt ----------
+        let r = parse_receipt(receipt_bytes)?;
+        require!(r.mint == config.mint, ErrorCode::BadMint);
+        require!(
+            now_ts <= r.expiry + RECEIPT_CLOCK_TOLERANCE_SECS,
+            ErrorCode::ExpiredReceipt
+        );
+        require!(r.kind == 0 || r.kind == 1, ErrorCode::BadKind);
+
+        // PDA checks
+        let (as_pda, _) =
+            Pubkey::find_program_address(&[b"account", wallet.as_ref()], ctx.program_id);
+        require_keys_eq!(
+            as_pda,
+            ctx.accounts.account_state.key(),
+            ErrorCode::InvalidPda
+        );
+
+        // exactly one payout for this wallet
+        let cnt = r.payouts.iter().filter(|p| p.payee == wallet).count();
+        require!(cnt == 1, ErrorCode::BadPayoutSet);
+        let payout = r.payouts.iter().find(|p| p.payee == wallet).unwrap();
+        let amount = payout.amount;
+        require!(amount > 0, ErrorCode::BadAmount);
+
+        if r.kind == 0 {
+            // match payout structural checks
+            require!(r.result <= 2, ErrorCode::BadResult);
+            require!(
+                r.player_a != Pubkey::default() && r.player_b != Pubkey::default(),
+                ErrorCode::BadPlayers
+            );
+            require!(r.player_a != r.player_b, ErrorCode::BadPlayers);
+            require!(r.ruleset_hash != [0u8; 32], ErrorCode::BadRuleset);
+            require!(r.transcript_hash != [0u8; 32], ErrorCode::BadTranscript);
+            require!(r.id != [0u8; 32], ErrorCode::BadId);
+            if r.result == 0 || r.result == 1 {
+                require!(r.payouts.len() == 1, ErrorCode::BadPayoutCount);
+                let winner = if r.result == 0 { r.player_a } else { r.player_b };
+                require!(payout.payee == winner, ErrorCode::BadPayee);
+                require!(payout.reason == 1, ErrorCode::BadReason);
+            } else {
+                require!(r.payouts.len() == 2, ErrorCode::BadPayoutCount);
+                require!(r.payouts[0].payee == r.player_a, ErrorCode::BadPayee);
+                require!(r.payouts[1].payee == r.player_b, ErrorCode::BadPayee);
+                require!(
+                    r.payouts[0].reason == 2 && r.payouts[1].reason == 2,
+                    ErrorCode::BadReason
+                );
+                require!(
+                    r.payouts[0].payee != r.payouts[1].payee,
+                    ErrorCode::DuplicatePayee
+                );
+            }
+            require!(amount <= MAX_MATCH_PAYOUT, ErrorCode::AmountTooHigh);
+        } else {
+            // withdrawal
+            require!(r.result == 255, ErrorCode::BadResult);
+            require!(
+                r.player_a == Pubkey::default() && r.player_b == Pubkey::default(),
+                ErrorCode::BadPlayers
+            );
+            require!(r.stake == 0 && r.fee == 0, ErrorCode::BadEconomics);
+            require!(
+                r.ruleset_hash == [0u8; 32] && r.transcript_hash == [0u8; 32],
+                ErrorCode::BadEconomics
+            );
+            require!(r.payouts.len() == 1, ErrorCode::BadPayoutCount);
+            require!(payout.payee == wallet, ErrorCode::BadPayee);
+            require!(payout.reason == 3, ErrorCode::BadReason);
+            require!(r.id != [0u8; 32], ErrorCode::BadId);
+            // wallet must be signer
+            require!(ctx.accounts.wallet.is_signer, ErrorCode::WalletMustSign);
+        }
+
+        // ---------- match settlement identity (E70) ----------
+        // Load or create the immutable match settlement and verify its identity
+        // before the claim check. A changed identity (same payee) must fail E70,
+        // while a duplicate claim with the same identity fails E30.
+        let mut settlement: Option<MatchSettlement> = None;
+        if r.kind == 0 {
+            let (ms_pda, ms_bump) =
+                Pubkey::find_program_address(&[b"match_settlement", r.id.as_slice()], ctx.program_id);
+            require_keys_eq!(ms_pda, ctx.accounts.match_settlement.key(), ErrorCode::InvalidPda);
+
+            let payouts_hash = compute_payouts_hash(r.payout_count, &r.payouts);
+
+            if ctx.accounts.match_settlement.to_account_info().data_is_empty() {
+                create_pda(
+                    &ctx.accounts.payer,
+                    &ctx.accounts.match_settlement,
+                    8 + MatchSettlement::SIZE,
+                    &[b"match_settlement", r.id.as_slice()],
+                    ms_bump,
+                    &ctx.accounts.system_program,
+                )?;
+                let ms = MatchSettlement {
+                    version: 1,
+                    bump: ms_bump,
+                    match_id: r.id,
+                    player_a: r.player_a,
+                    player_b: r.player_b,
+                    stake: r.stake,
+                    result: r.result,
+                    fee: r.fee,
+                    ruleset_hash: r.ruleset_hash,
+                    transcript_hash: r.transcript_hash,
+                    payouts_hash,
+                    paid_bitmap: 0,
+                    status: 0,
+                };
+                write_account(
+                    &ctx.accounts.match_settlement,
+                    MatchSettlement::DISCRIMINATOR,
+                    &ms,
+                )?;
+            }
+
+            let ms = MatchSettlement::try_deserialize(
+                &mut &ctx.accounts.match_settlement.to_account_info().data.borrow()[..],
+            )?;
+            require!(ms.version == 1, ErrorCode::BadVersion);
+            require!(
+                ms.match_id == r.id
+                    && ms.player_a == r.player_a
+                    && ms.player_b == r.player_b
+                    && ms.stake == r.stake
+                    && ms.result == r.result
+                    && ms.fee == r.fee
+                    && ms.ruleset_hash == r.ruleset_hash
+                    && ms.transcript_hash == r.transcript_hash
+                    && ms.payouts_hash == payouts_hash,
+                ErrorCode::MatchSettlementMismatch
+            );
+            settlement = Some(ms);
+        }
+
+        // ---------- claim PDA ----------
+        let kind_u8 = r.kind;
+        let claim_seeds_tail = r.id;
+        let (claim_pda, claim_bump) = Pubkey::find_program_address(
+            &[b"claim", &[kind_u8], claim_seeds_tail.as_slice(), wallet.as_ref()],
+            ctx.program_id,
+        );
+        require_keys_eq!(claim_pda, ctx.accounts.claim.key(), ErrorCode::InvalidPda);
+        // E30: a claim PDA is created once and never closed.
+        require!(
+            ctx.accounts.claim.to_account_info().data_is_empty(),
+            ErrorCode::ClaimExists
+        );
+
+        // ---------- frozen check on existing account state ----------
+        let state_acc = &ctx.accounts.account_state;
+        let existing_state: Option<AccountState> =
+            if state_acc.to_account_info().data_is_empty() {
+                None
+            } else {
+                let st = AccountState::try_deserialize(
+                    &mut &state_acc.to_account_info().data.borrow()[..],
+                )?;
+                require!(st.version == 1, ErrorCode::BadVersion);
+                require!(st.wallet == wallet, ErrorCode::WalletMismatch);
+                Some(st)
+            };
+        if let Some(s) = &existing_state {
+            let active = (s.freeze_kind == 1 && now_ts < s.frozen_until)
+                || (s.freeze_kind == 2 && (s.order_end == 0 || now_ts < s.order_end));
+            require!(!active, ErrorCode::Frozen);
+        }
+
+        // ---------- credit / state transition checks ----------
+        if credit_flag == 1 {
+            let (prev_seq, prev_balance) = match &existing_state {
+                None => (0u64, 0u64),
+                Some(s) => (s.seq, s.balance),
+            };
+            require!(
+                c_prev_seq == prev_seq && c_prev_balance == prev_balance,
+                ErrorCode::CreditPrevMismatch
+            );
+            require!(
+                c_new_seq > c_prev_seq,
+                ErrorCode::CreditSeqNotIncreasing
+            );
+            require!(
+                c_new_balance >= c_prev_balance,
+                ErrorCode::CreditBalanceDecreased
+            );
+        } else {
+            require!(existing_state.is_some(), ErrorCode::AccountMissing);
+            let s = existing_state.as_ref().unwrap();
+            require!(
+                w_prev_seq == s.seq && w_prev_balance == s.balance,
+                ErrorCode::StatePrevMismatch
+            );
+        }
+
+        require!(w_new_seq > w_prev_seq, ErrorCode::StateSeqNotIncreasing);
+        require!(
+            w_prev_balance >= w_new_balance,
+            ErrorCode::StateBalanceUnderflow
+        );
+        require!(
+            w_prev_balance - w_new_balance == amount,
+            ErrorCode::AmountMismatch
+        );
+        if credit_flag == 1 {
+            require!(
+                w_prev_seq == c_new_seq && w_prev_balance == c_new_balance,
+                ErrorCode::CreditWithdrawLink
+            );
+        }
+
+        // ---------- paid bitmap (E70) ----------
+        if r.kind == 0 {
+            let bit: u8 = if wallet == r.player_a {
+                1
+            } else if wallet == r.player_b {
+                2
+            } else {
+                0
+            };
+            require!(bit != 0, ErrorCode::BadPayee);
+            let ms = settlement.as_mut().unwrap();
+            require!(
+                (ms.paid_bitmap & bit) == 0,
+                ErrorCode::MatchSettlementMismatch
+            );
+            ms.paid_bitmap |= bit;
+            let required_bits: u8 = if r.result == 2 { 3 } else { bit };
+            if (ms.paid_bitmap & required_bits) == required_bits {
+                ms.status = 1;
+            }
+            write_account(
+                &ctx.accounts.match_settlement,
+                MatchSettlement::DISCRIMINATOR,
+                ms,
+            )?;
+        }
+
+        // ---------- claim write ----------
+        create_pda(
+            &ctx.accounts.payer,
+            &ctx.accounts.claim,
+            8 + Claim::SIZE,
+            &[b"claim", &[kind_u8], claim_seeds_tail.as_slice(), wallet.as_ref()],
+            claim_bump,
+            &ctx.accounts.system_program,
+        )?;
+        let claim_rec = Claim {
+            version: 1,
+            bump: claim_bump,
+            kind: kind_u8,
+            id: claim_seeds_tail,
+            payee: wallet,
+            amount,
+            new_seq: w_new_seq,
+            new_balance: w_new_balance,
+            source_epoch: 0,
+            slot: now_slot,
+        };
+        write_account(&ctx.accounts.claim, Claim::DISCRIMINATOR, &claim_rec)?;
+
+        // ---------- account state write ----------
+        let acc_bump =
+            Pubkey::find_program_address(&[b"account", wallet.as_ref()], ctx.program_id).1;
+        if existing_state.is_none() && credit_flag == 1 {
+            create_pda(
+                &ctx.accounts.payer,
+                &ctx.accounts.account_state,
+                8 + AccountState::SIZE,
+                &[b"account", wallet.as_ref()],
+                acc_bump,
+                &ctx.accounts.system_program,
+            )?;
+        }
+        let mut st = match existing_state {
+            Some(s) => s,
+            None => AccountState {
+                version: 1,
+                bump: acc_bump,
+                wallet,
+                seq: 0,
+                balance: 0,
+                freeze_kind: 0,
+                reason_code: 0,
+                frozen_by: Pubkey::default(),
+                evidence_hash: [0u8; 32],
+                applied_slot: 0,
+                applied_at: 0,
+                frozen_until: 0,
+                order_end: 0,
+                basis_doc_hash: [0u8; 32],
+                r5_market: 0,
+                dispute_id: [0u8; 32],
+                last_freeze_end: 0,
+                last_risk_freeze_by: Pubkey::default(),
+                risk_window_start: 0,
+                risk_total_secs: 0,
+                risk_freeze_count: 0,
+            },
+        };
+        st.seq = w_new_seq;
+        st.balance = w_new_balance;
+        st.wallet = wallet;
+        write_account(&ctx.accounts.account_state, AccountState::DISCRIMINATOR, &st)?;
+
+        // ---------- vault / destination checks ----------
+        require_keys_eq!(ctx.accounts.vault.key(), config.vault, ErrorCode::BadVault);
+        require_keys_eq!(
+            *ctx.accounts.vault.to_account_info().owner,
+            anchor_spl::token::ID,
+            ErrorCode::BadVault
+        );
+        require!(ctx.accounts.vault.mint == config.mint, ErrorCode::BadMint);
+        require_keys_eq!(
+            ctx.accounts.vault.owner,
+            config.vault_authority,
+            ErrorCode::BadVault
+        );
+        require!(
+            ctx.accounts.destination.mint == config.mint,
+            ErrorCode::BadMint
+        );
+        require_keys_eq!(ctx.accounts.destination.owner, wallet, ErrorCode::BadDestination);
+        // destination must be the canonical associated token account of wallet
+        let expected_destination = get_associated_token_address(&wallet, &config.mint);
+        require_keys_eq!(
+            ctx.accounts.destination.key(),
+            expected_destination,
+            ErrorCode::BadDestination
+        );
+        require_keys_eq!(
+            ctx.accounts.token_program.key(),
+            config.token_program,
+            ErrorCode::BadVault
+        );
+
+        // ---------- token transfer ----------
+        let vault_authority_bump = config.vault_authority_bump;
+        let seeds: &[&[u8]] = &[b"vault_authority", &[vault_authority_bump]];
+        let signer = &[seeds];
+        let cpi_accounts = TransferChecked {
+            from: ctx.accounts.vault.to_account_info(),
+            mint: ctx.accounts.mint.to_account_info(),
+            to: ctx.accounts.destination.to_account_info(),
+            authority: ctx.accounts.vault_authority.to_account_info(),
+        };
+        let cpi_ctx = CpiContext::new_with_signer(
+            ctx.accounts.token_program.to_account_info(),
+            cpi_accounts,
+            signer,
+        );
+        token::transfer_checked(cpi_ctx, amount, config.decimals)?;
+
+        Ok(())
+    }
+
+    pub fn deposit(ctx: Context<Deposit>, amount: u64) -> Result<()> {
+        let config = &ctx.accounts.config;
+
+        // paused check (E15)
+        require!(!config.paused, ErrorCode::Paused);
+        // amount (E16)
+        require!(amount > 0, ErrorCode::BadAmount);
+
+        // token program (E10)
+        require_keys_eq!(
+            ctx.accounts.token_program.key(),
+            config.token_program,
+            ErrorCode::InvalidTokenProgram
+        );
+
+        // vault (E11)
+        require_keys_eq!(ctx.accounts.vault.key(), config.vault, ErrorCode::BadVault);
+        require!(ctx.accounts.vault.mint == config.mint, ErrorCode::BadMint);
+        require_keys_eq!(
+            ctx.accounts.vault.owner,
+            config.vault_authority,
+            ErrorCode::BadVault
+        );
+
+        // vault authority PDA: canonical seeds + stored pubkey (E03/E11)
+        let (va_pda, _va_bump) =
+            Pubkey::find_program_address(&[b"vault_authority"], ctx.program_id);
+        require_keys_eq!(va_pda, ctx.accounts.vault_authority.key(), ErrorCode::InvalidPda);
+        require_keys_eq!(va_pda, config.vault_authority, ErrorCode::BadVault);
+
+        // mint (E09)
+        require_keys_eq!(ctx.accounts.mint.key(), config.mint, ErrorCode::BadMint);
+        require!(ctx.accounts.mint.decimals == config.decimals, ErrorCode::BadMint);
+
+        // source token account (E09/E12)
+        require!(ctx.accounts.source.mint == config.mint, ErrorCode::BadMint);
+        require_keys_eq!(
+            ctx.accounts.source.owner,
+            ctx.accounts.wallet.key(),
+            ErrorCode::BadDestination
+        );
+
+        // transfer_checked (E66 on failure)
+        let cpi_accounts = TransferChecked {
+            from: ctx.accounts.source.to_account_info(),
+            mint: ctx.accounts.mint.to_account_info(),
+            to: ctx.accounts.vault.to_account_info(),
+            authority: ctx.accounts.wallet.to_account_info(),
+        };
+        let cpi_ctx = CpiContext::new(
+            ctx.accounts.token_program.to_account_info(),
+            cpi_accounts,
+        );
+        token::transfer_checked(cpi_ctx, amount, config.decimals)
+            .map_err(|_| ErrorCode::TokenTransferFailed)?;
+
+        // event after successful transfer
+        let clock = Clock::get()?;
+        emit!(DepositEvent {
+            wallet: ctx.accounts.wallet.key(),
+            amount,
+            slot: clock.slot,
+            ts: clock.unix_timestamp,
+        });
+
+        Ok(())
+    }
+
+    pub fn pause(ctx: Context<Pause>) -> Result<()> {
+        require!(
+            ctx.accounts.config.signers.contains(&ctx.accounts.authority.key()),
+            ErrorCode::Unauthorized
+        );
+        let config = &mut ctx.accounts.config;
+        config.paused = true;
+        Ok(())
+    }
+
+    pub fn unpause(ctx: Context<Unpause>) -> Result<()> {
+        require!(
+            ctx.accounts.config.signers.contains(&ctx.accounts.authority.key()),
+            ErrorCode::Unauthorized
+        );
+        let config = &mut ctx.accounts.config;
+        config.paused = false;
+        Ok(())
+    }
+}
+
+// ---------- accounts ----------
+
+#[derive(Accounts)]
+pub struct Initialize<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(init, payer = payer, space = 8 + Config::SIZE, seeds = [b"config"], bump)]
+    pub config: Account<'info, Config>,
+    /// CHECK: vault authority PDA
+    #[account(seeds = [b"vault_authority"], bump)]
+    pub vault_authority: UncheckedAccount<'info>,
+    #[account(init, payer = payer, seeds = [b"vault"], bump, token::mint = mint, token::authority = vault_authority)]
+    pub vault: Account<'info, TokenAccount>,
+    pub mint: Account<'info, Mint>,
+    pub token_program: Program<'info, Token>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct Withdraw<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(mut, seeds = [b"config"], bump)]
+    pub config: Account<'info, Config>,
+    /// CHECK: wallet
+    pub wallet: UncheckedAccount<'info>,
+    /// CHECK: account state PDA, validated in the instruction
+    #[account(mut)]
+    pub account_state: UncheckedAccount<'info>,
+    /// CHECK: claim PDA, validated in the instruction
+    #[account(mut)]
+    pub claim: UncheckedAccount<'info>,
+    /// CHECK: match settlement PDA, validated in the instruction
+    #[account(mut)]
+    pub match_settlement: UncheckedAccount<'info>,
+    #[account(mut, seeds = [b"vault"], bump)]
+    pub vault: Account<'info, TokenAccount>,
+    /// CHECK: vault authority PDA
+    #[account(seeds = [b"vault_authority"], bump)]
+    pub vault_authority: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub destination: Account<'info, TokenAccount>,
+    #[account(address = config.mint)]
+    pub mint: Account<'info, Mint>,
+    pub token_program: Program<'info, Token>,
+    pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
+    /// CHECK: instructions sysvar
+    pub instructions: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct Deposit<'info> {
+    #[account(mut)]
+    pub wallet: Signer<'info>,
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut)]
+    pub vault: Account<'info, TokenAccount>,
+    /// CHECK: vault authority PDA, validated in the instruction
+    pub vault_authority: UncheckedAccount<'info>,
+    #[account(mut)]
+    pub source: Account<'info, TokenAccount>,
+    pub mint: Account<'info, Mint>,
+    /// CHECK: token program, validated in the instruction
+    pub token_program: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct Pause<'info> {
+    #[account(mut, seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    pub authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct Unpause<'info> {
+    #[account(mut, seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    pub authority: Signer<'info>,
+}
+
+// ---------- state structs ----------
+
+#[account]
+pub struct Config {
+    pub version: u8,
+    pub bump: u8,
+    pub domain: [u8; 32],
+    pub mint: Pubkey,
+    pub token_program: Pubkey,
+    pub vault: Pubkey,
+    pub vault_authority: Pubkey,
+    pub vault_authority_bump: u8,
+    pub decimals: u8,
+    pub signer_set_version: u32,
+    pub signers: [Pubkey; 3],
+    pub previous_signers: [Pubkey; 3],
+    pub previous_valid_until_ts: i64,
+    pub paused: bool,
+    pub exit_mode: bool,
+}
+impl Config {
+    pub const SIZE: usize = 370;
+}
+
+#[account]
+pub struct AccountState {
+    pub version: u8,
+    pub bump: u8,
+    pub wallet: Pubkey,
+    pub seq: u64,
+    pub balance: u64,
+    pub freeze_kind: u8,
+    pub reason_code: u8,
+    pub frozen_by: Pubkey,
+    pub evidence_hash: [u8; 32],
+    pub applied_slot: u64,
+    pub applied_at: i64,
+    pub frozen_until: i64,
+    pub order_end: i64,
+    pub basis_doc_hash: [u8; 32],
+    pub r5_market: u16,
+    pub dispute_id: [u8; 32],
+    pub last_freeze_end: i64,
+    pub last_risk_freeze_by: Pubkey,
+    pub risk_window_start: i64,
+    pub risk_total_secs: u64,
+    pub risk_freeze_count: u32,
+}
+impl AccountState {
+    pub const SIZE: usize = 274;
+}
+
+#[account]
+pub struct Claim {
+    pub version: u8,
+    pub bump: u8,
+    pub kind: u8,
+    pub id: [u8; 32],
+    pub payee: Pubkey,
+    pub amount: u64,
+    pub new_seq: u64,
+    pub new_balance: u64,
+    pub source_epoch: u64,
+    pub slot: u64,
+}
+impl Claim {
+    pub const SIZE: usize = 107;
+}
+
+#[account]
+pub struct MatchSettlement {
+    pub version: u8,
+    pub bump: u8,
+    pub match_id: [u8; 32],
+    pub player_a: Pubkey,
+    pub player_b: Pubkey,
+    pub stake: u64,
+    pub result: u8,
+    pub fee: u64,
+    pub ruleset_hash: [u8; 32],
+    pub transcript_hash: [u8; 32],
+    pub payouts_hash: [u8; 32],
+    pub paid_bitmap: u8,
+    pub status: u8,
+}
+impl MatchSettlement {
+    pub const SIZE: usize = 213;
+}
+
+// ---------- events ----------
+
+#[event]
+pub struct DepositEvent {
+    pub wallet: Pubkey,
+    pub amount: u64,
+    pub slot: u64,
+    pub ts: i64,
+}
+
+// ---------- receipt ----------
+
+#[derive(Clone)]
+struct Payout {
+    payee: Pubkey,
+    amount: u64,
+    reason: u8,
+}
+
+struct Receipt {
+    receipt_version: u8,
+    kind: u8,
+    mint: Pubkey,
+    id: [u8; 32],
+    player_a: Pubkey,
+    player_b: Pubkey,
+    stake: u64,
+    result: u8,
+    fee: u64,
+    epoch: u64,
+    issued_at: i64,
+    expiry: i64,
+    nonce: [u8; 16],
+    ruleset_hash: [u8; 32],
+    transcript_hash: [u8; 32],
+    payout_count: u8,
+    payouts: Vec<Payout>,
+}
+
+fn parse_receipt(data: &[u8]) -> Result<Receipt> {
+    let mut c = 0usize;
+    let rp = b"pulsar-receipt-v1";
+    require!(data.len() >= rp.len(), ErrorCode::BadReceipt);
+    require!(&data[0..rp.len()] == rp, ErrorCode::BadReceipt);
+    c += rp.len();
+    require!(c + 1 <= data.len(), ErrorCode::BadReceipt);
+    let receipt_version = data[c];
+    c += 1;
+    require!(receipt_version == 1, ErrorCode::BadReceiptVersion);
+    require!(c + 1 <= data.len(), ErrorCode::BadReceipt);
+    let kind = data[c];
+    c += 1;
+    require!(c + 32 <= data.len(), ErrorCode::BadReceipt);
+    let mint = Pubkey::try_from(&data[c..c + 32]).map_err(|_| ErrorCode::BadReceipt)?;
+    c += 32;
+    require!(c + 32 <= data.len(), ErrorCode::BadReceipt);
+    let id: [u8; 32] = data[c..c + 32]
+        .try_into()
+        .map_err(|_| ErrorCode::BadReceipt)?;
+    c += 32;
+    require!(c + 32 <= data.len(), ErrorCode::BadReceipt);
+    let player_a = Pubkey::try_from(&data[c..c + 32]).map_err(|_| ErrorCode::BadReceipt)?;
+    c += 32;
+    require!(c + 32 <= data.len(), ErrorCode::BadReceipt);
+    let player_b = Pubkey::try_from(&data[c..c + 32]).map_err(|_| ErrorCode::BadReceipt)?;
+    c += 32;
+    require!(c + 8 <= data.len(), ErrorCode::BadReceipt);
+    let stake = u64::from_le_bytes(data[c..c + 8].try_into().unwrap());
+    c += 8;
+    require!(c + 1 <= data.len(), ErrorCode::BadReceipt);
+    let result = data[c];
+    c += 1;
+    require!(c + 8 <= data.len(), ErrorCode::BadReceipt);
+    let fee = u64::from_le_bytes(data[c..c + 8].try_into().unwrap());
+    c += 8;
+    require!(c + 8 <= data.len(), ErrorCode::BadReceipt);
+    let epoch = u64::from_le_bytes(data[c..c + 8].try_into().unwrap());
+    c += 8;
+    require!(c + 8 <= data.len(), ErrorCode::BadReceipt);
+    let issued_at = i64::from_le_bytes(data[c..c + 8].try_into().unwrap());
+    c += 8;
+    require!(c + 8 <= data.len(), ErrorCode::BadReceipt);
+    let expiry = i64::from_le_bytes(data[c..c + 8].try_into().unwrap());
+    c += 8;
+    require!(c + 16 <= data.len(), ErrorCode::BadReceipt);
+    let nonce: [u8; 16] = data[c..c + 16]
+        .try_into()
+        .map_err(|_| ErrorCode::BadReceipt)?;
+    c += 16;
+    require!(c + 32 <= data.len(), ErrorCode::BadReceipt);
+    let ruleset_hash: [u8; 32] = data[c..c + 32]
+        .try_into()
+        .map_err(|_| ErrorCode::BadReceipt)?;
+    c += 32;
+    require!(c + 32 <= data.len(), ErrorCode::BadReceipt);
+    let transcript_hash: [u8; 32] = data[c..c + 32]
+        .try_into()
+        .map_err(|_| ErrorCode::BadReceipt)?;
+    c += 32;
+    require!(c + 1 <= data.len(), ErrorCode::BadReceipt);
+    let payout_count = data[c];
+    c += 1;
+    // payout list cannot exceed the two-entry draw maximum
+    require!(payout_count >= 1 && payout_count <= 2, ErrorCode::BadPayoutCount);
+    let mut payouts = Vec::new();
+    for _ in 0..payout_count {
+        require!(c + 32 <= data.len(), ErrorCode::BadReceipt);
+        let payee = Pubkey::try_from(&data[c..c + 32]).map_err(|_| ErrorCode::BadReceipt)?;
+        c += 32;
+        require!(c + 8 <= data.len(), ErrorCode::BadReceipt);
+        let amt = u64::from_le_bytes(data[c..c + 8].try_into().unwrap());
+        c += 8;
+        require!(c + 1 <= data.len(), ErrorCode::BadReceipt);
+        let reason = data[c];
+        c += 1;
+        payouts.push(Payout {
+            payee,
+            amount: amt,
+            reason,
+        });
+    }
+    require!(c == data.len(), ErrorCode::BadReceipt);
+    Ok(Receipt {
+        receipt_version,
+        kind,
+        mint,
+        id,
+        player_a,
+        player_b,
+        stake,
+        result,
+        fee,
+        epoch,
+        issued_at,
+        expiry,
+        nonce,
+        ruleset_hash,
+        transcript_hash,
+        payout_count,
+        payouts,
+    })
+}
+
+fn compute_payouts_hash(payout_count: u8, payouts: &[Payout]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"pulsar-payouts-v1");
+    hasher.update([payout_count]);
+    for p in payouts {
+        hasher.update(p.payee.as_ref());
+        hasher.update(p.amount.to_le_bytes());
+        hasher.update([p.reason]);
+    }
+    let out = hasher.finalize();
+    let mut arr = [0u8; 32];
+    arr.copy_from_slice(&out);
+    arr
+}
+
+// ---------- helpers ----------
+
+/// Parse one Ed25519 precompile instruction. Reject any layout where the
+/// signature, public-key or message offsets reference another instruction
+/// (index != 0xffff), so the bytes the program parses are the bytes the
+/// precompile verified.
+fn parse_ed25519(data: &[u8]) -> Result<(Vec<u8>, Vec<Pubkey>)> {
+    require!(data.len() >= 2, ErrorCode::BadAuthData);
+    let num = data[0] as usize;
+    require!(num >= 1, ErrorCode::BadAuthData);
+    require!(data[1] == 0, ErrorCode::BadAuthData);
+    let header_len = num
+        .checked_mul(14)
+        .and_then(|n| n.checked_add(2))
+        .ok_or(ErrorCode::BadAuthData)?;
+    require!(data.len() >= header_len, ErrorCode::BadAuthData);
+    let mut pubkeys = Vec::new();
+    let mut message: Option<Vec<u8>> = None;
+    for i in 0..num {
+        let off = 2 + i * 14;
+        let sig_off = u16::from_le_bytes([data[off], data[off + 1]]) as usize;
+        let sig_ix = u16::from_le_bytes([data[off + 2], data[off + 3]]);
+        let pk_off = u16::from_le_bytes([data[off + 4], data[off + 5]]) as usize;
+        let pk_ix = u16::from_le_bytes([data[off + 6], data[off + 7]]);
+        let msg_off = u16::from_le_bytes([data[off + 8], data[off + 9]]) as usize;
+        let msg_size = u16::from_le_bytes([data[off + 10], data[off + 11]]) as usize;
+        let msg_ix = u16::from_le_bytes([data[off + 12], data[off + 13]]);
+        require!(
+            sig_ix == 0xffff && pk_ix == 0xffff && msg_ix == 0xffff,
+            ErrorCode::BadAuthData
+        );
+        require!(sig_off + 64 <= data.len(), ErrorCode::BadAuthData);
+        require!(pk_off + 32 <= data.len(), ErrorCode::BadAuthData);
+        require!(msg_off + msg_size <= data.len(), ErrorCode::BadAuthData);
+        let mut pk = [0u8; 32];
+        pk.copy_from_slice(&data[pk_off..pk_off + 32]);
+        pubkeys.push(Pubkey::new_from_array(pk));
+        let msg = data[msg_off..msg_off + msg_size].to_vec();
+        if let Some(prev) = &message {
+            require!(*prev == msg, ErrorCode::BadAuthData);
+        } else {
+            message = Some(msg);
+        }
+    }
+    Ok((message.unwrap(), pubkeys))
+}
+
+fn create_pda<'info>(
+    payer: &Signer<'info>,
+    target: &UncheckedAccount<'info>,
+    space: usize,
+    seeds: &[&[u8]],
+    bump: u8,
+    system_program: &Program<'info, System>,
+) -> Result<()> {
+    let rent = Rent::get()?;
+    let lamports = rent.minimum_balance(space);
+    let mut all: Vec<&[u8]> = seeds.to_vec();
+    let bump_arr = [bump];
+    all.push(&bump_arr);
+    let signer: &[&[u8]] = &all;
+    let signers = &[signer];
+    let ix = system_instruction::create_account(
+        payer.key,
+        target.key,
+        lamports,
+        space as u64,
+        &crate::ID,
+    );
+    anchor_lang::solana_program::program::invoke_signed(
+        &ix,
+        &[
+            payer.to_account_info(),
+            target.to_account_info(),
+            system_program.to_account_info(),
+        ],
+        signers,
+    )?;
+    Ok(())
+}
+
+fn write_account<T: AnchorSerialize>(
+    acc: &UncheckedAccount,
+    disc: &[u8],
+    value: &T,
+) -> Result<()> {
+    let mut data = acc.try_borrow_mut_data()?;
+    data[0..8].copy_from_slice(disc);
+    let mut cursor = &mut data[8..];
+    value.serialize(&mut cursor)?;
+    Ok(())
+}
+
+// ---------- errors ----------
+
+#[error_code]
+pub enum ErrorCode {
+    #[msg("E05/E69: bad signers")]
+    BadSigners,
+    #[msg("E08: bad domain")]
+    BadDomain,
+    #[msg("E09/E25: bad mint")]
+    BadMint,
+    #[msg("E69: bad auth index")]
+    BadAuthIndex,
+    #[msg("E69: bad auth program")]
+    BadAuthProgram,
+    #[msg("E05/E69: bad signature count")]
+    BadSigCount,
+    #[msg("E05/E69: signer not active")]
+    SignerNotActive,
+    #[msg("E69: bad message")]
+    BadMessage,
+    #[msg("E08: bad credit flag")]
+    BadCreditFlag,
+    #[msg("E26: expired receipt")]
+    ExpiredReceipt,
+    #[msg("E24: bad kind")]
+    BadKind,
+    #[msg("E27: bad result")]
+    BadResult,
+    #[msg("E27: bad players")]
+    BadPlayers,
+    #[msg("E27: bad ruleset")]
+    BadRuleset,
+    #[msg("E27: bad transcript")]
+    BadTranscript,
+    #[msg("E27: bad id")]
+    BadId,
+    #[msg("E27: bad payout count")]
+    BadPayoutCount,
+    #[msg("E27: bad payee")]
+    BadPayee,
+    #[msg("E27: bad reason")]
+    BadReason,
+    #[msg("E29: amount too high")]
+    AmountTooHigh,
+    #[msg("E16: bad amount")]
+    BadAmount,
+    #[msg("E28: bad payout set")]
+    BadPayoutSet,
+    #[msg("E27: duplicate payee")]
+    DuplicatePayee,
+    #[msg("E27: bad economics")]
+    BadEconomics,
+    #[msg("E04: wallet must sign")]
+    WalletMustSign,
+    #[msg("E45: frozen")]
+    Frozen,
+    #[msg("E17: credit prev mismatch")]
+    CreditPrevMismatch,
+    #[msg("E18: credit seq not increasing")]
+    CreditSeqNotIncreasing,
+    #[msg("E19: credit balance decreased")]
+    CreditBalanceDecreased,
+    #[msg("E17/E46: account missing")]
+    AccountMissing,
+    #[msg("E17: state prev mismatch")]
+    StatePrevMismatch,
+    #[msg("E18: state seq not increasing")]
+    StateSeqNotIncreasing,
+    #[msg("E21: state balance underflow")]
+    StateBalanceUnderflow,
+    #[msg("E20: amount mismatch")]
+    AmountMismatch,
+    #[msg("E17: credit withdraw link")]
+    CreditWithdrawLink,
+    #[msg("E70: match settlement mismatch")]
+    MatchSettlementMismatch,
+    #[msg("E30: claim exists")]
+    ClaimExists,
+    #[msg("E03: invalid pda")]
+    InvalidPda,
+    #[msg("E11: bad vault")]
+    BadVault,
+    #[msg("E12: bad destination")]
+    BadDestination,
+    #[msg("E67: wallet mismatch")]
+    WalletMismatch,
+    #[msg("E27: bad receipt")]
+    BadReceipt,
+    #[msg("E23: bad receipt version")]
+    BadReceiptVersion,
+    #[msg("E69: bad auth data")]
+    BadAuthData,
+    #[msg("E01: bad version")]
+    BadVersion,
+    #[msg("E15: paused")]
+    Paused,
+    #[msg("E04: unauthorized")]
+    Unauthorized,
+    #[msg("E10: invalid token program")]
+    InvalidTokenProgram,
+    #[msg("E66: token transfer failed")]
+    TokenTransferFailed,
+}

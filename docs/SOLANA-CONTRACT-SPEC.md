@@ -345,8 +345,10 @@ Canonical order: the payouts are hashed in the order they appear in the
 receipt payout list, and that order is fixed by result. Win has exactly one
 payout (the winner). Draw has exactly two payouts, `player_a` first and
 `player_b` second. A list with the same economic content in a different
-order hashes differently and is rejected by E70. Serialization, the receipt
-builder and the tests must all use this order.
+order hashes differently; the canonical order is enforced structurally
+before the settlement hash check, so a reordered Draw list is rejected with
+`BadPayee` (E27), not E70. Serialization, the receipt builder and the tests
+must all use this order.
 
 Lifecycle:
 
@@ -358,8 +360,9 @@ Lifecycle:
    sets the beneficiary's bit in `paid_bitmap`, and transfers USDC.
 4. A later `withdraw` for the same `match_id` must load the record and verify
    every identity field equals the receipt. A mismatch fails.
-5. A later `withdraw` for a beneficiary whose bit is already set fails
-   (duplicate payout).
+5. A later `withdraw` for a beneficiary whose bit is already set fails with
+   `ClaimExists` (E30): the claim PDA check runs before the `paid_bitmap`
+   bit check. The bitmap is a defense-in-depth layer.
 6. Win completes after the single winner is paid: set that bit and
    `status = 1`.
 7. Draw completes only after both players are paid: set both bits and
@@ -373,7 +376,9 @@ for the same `match_id` cannot both succeed in creating it. Solana serialises
 access to the PDA; the first transaction creates it, the second loads the
 existing record and verifies identity and the `paid_bitmap` bit. If the two
 receipts carry the same identity, both payouts can proceed (different bits).
-If a beneficiary's bit is already set, the second fails with E70. Tests must
+If a beneficiary's bit is already set, the second fails earlier, with
+`ClaimExists` (E30), at the claim PDA check; the `paid_bitmap` bit check is
+a defense-in-depth layer and is not reached for a public call. Tests must
 cover the simultaneous-first-payout case.
 
 Cost: the record is never closed. It is approximately 221 bytes including the
@@ -718,7 +723,9 @@ Data: `auth_ix_index u8`.
 Signed message:
 
 ```
-AUTH("pulsar-withdraw-v1")
+"pulsar-withdraw-v1" (prefix, 18 bytes)
+program_id [32]
+domain [32]
 wallet [32]
 receipt_len u16
 receipt_body [receipt_len]
@@ -776,8 +783,8 @@ Checks:
 - **match payout:** `result` is 0, 1 or 2; players are non-zero and distinct;
   `ruleset_hash` and `transcript_hash` are non-zero; `id` is non-zero. Win:
   exactly one payout, reason 1, payee is the winner (`player_a` or
-  `player_b`). Draw: exactly two payouts, one to `player_a` and one to
-  `player_b`, reason 2. No duplicate payee. The amount is `> 0` and
+  `player_b`). Draw: exactly two payouts, `player_a` first and `player_b`
+  second, reason 2. No duplicate payee. The amount is `> 0` and
   `<= MAX_MATCH_PAYOUT`.
 - **match settlement:** when `kind == 0` (match payout), load or create the
   `match_settlement` PDA `["match_settlement", id]`:
@@ -787,7 +794,7 @@ Checks:
   - if present, every identity field must equal the receipt and the computed
     `payouts_hash`; otherwise fail;
   - if the beneficiary's bit in `paid_bitmap` is already set, fail (duplicate
-    payout);
+    payout; in practice the claim PDA check fails first with E30);
   - after a successful payout, set that beneficiary's bit; set `status = 1`
     when all required payouts are done (win: one; draw: both).
   - the record stores no nonce, expiry, issued_at or epoch, so a reissued
@@ -821,8 +828,8 @@ failure, or any check failure, rolls all of them back, including the
 For a draw receipt with two payouts, the same receipt body is used once for
 each payee. Each call has its own signed transition (different wallet state)
 and its own claim PDA. The `match_settlement` record is created by the first
-of the two and verified by the second. A second call for the same payee fails
-on the claim PDA and on the `paid_bitmap` bit. A draw with only one payout
+of the two and verified by the second. A second call for the same payee fails on the claim PDA first (E30), and
+then on the `paid_bitmap` bit. A draw with only one payout
 leaves `match_settlement.status = 0` until the second payout succeeds.
 
 Limits: the program checks the structural rules above and the 19.60 per-match
@@ -1546,3 +1553,13 @@ R5 lift rules.
 | 8.4 risk and freeze | 4.4, 4.6, 4.7, 7.9, 7.10, 7.11 |
 | 8.5 pause and exit | 6.1, 7.8, 12 |
 | 8.6 one spent state | 4.4, 4.5, 7.6, 7.7, 10, 13 |
+
+## 14. BadVault verification status
+
+BadVault is currently **NOT VERIFIED**.
+
+Reason: Config and vault accounts are single-version and are not corruptible through the
+public instruction set; there is no public instruction that can rewrite them to an
+invalid state. Constructing a BadVault scenario would require a dedicated validator with
+pre-loaded tampered accounts, which is out of scope for Phase 1. No separate validator
+was created for this check.
