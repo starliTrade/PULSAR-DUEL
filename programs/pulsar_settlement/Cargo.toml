@@ -10,6 +10,9 @@ name = "pulsar_settlement"
 
 [features]
 default = []
+# Enables test-only instructions (e.g. set_previous_signers_test).
+# Must never be enabled in production builds.
+test-instructions = []
 cpi = ["no-entrypoint"]
 no-entrypoint = []
 no-idl = []

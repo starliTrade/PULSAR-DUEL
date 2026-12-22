@@ -77,15 +77,15 @@ pub mod pulsar_settlement {
         require!(pubkeys.len() == SIGNER_THRESHOLD, ErrorCode::BadSigCount);
         require!(pubkeys[0] != pubkeys[1], ErrorCode::BadSigners);
 
-        // active signer check (current set)
-        require!(
-            config.signers.contains(&pubkeys[0]),
-            ErrorCode::SignerNotActive
-        );
-        require!(
-            config.signers.contains(&pubkeys[1]),
-            ErrorCode::SignerNotActive
-        );
+        // active signer check: current set, or previous set during overlap.
+        // Both keys must belong to the SAME set; mixing is rejected.
+        let current_ok = config.signers.contains(&pubkeys[0])
+            && config.signers.contains(&pubkeys[1]);
+        let previous_ok = config.previous_valid_until_ts > 0
+            && now_ts < config.previous_valid_until_ts
+            && config.previous_signers.contains(&pubkeys[0])
+            && config.previous_signers.contains(&pubkeys[1]);
+        require!(current_ok || previous_ok, ErrorCode::SignerNotActive);
 
         // ---------- signed message ----------
         let program_id = crate::ID;
@@ -242,6 +242,14 @@ pub mod pulsar_settlement {
 
             let payouts_hash = compute_payouts_hash(r.payout_count, &r.payouts);
 
+            // owner check (defense-in-depth) when the PDA is already funded
+            if !ctx.accounts.match_settlement.to_account_info().data_is_empty() {
+                require_keys_eq!(
+                    *ctx.accounts.match_settlement.to_account_info().owner,
+                    crate::ID,
+                    ErrorCode::InvalidPda
+                );
+            }
             if ctx.accounts.match_settlement.to_account_info().data_is_empty() {
                 create_pda(
                     &ctx.accounts.payer,
@@ -300,6 +308,14 @@ pub mod pulsar_settlement {
             ctx.program_id,
         );
         require_keys_eq!(claim_pda, ctx.accounts.claim.key(), ErrorCode::InvalidPda);
+        // owner check (defense-in-depth) if a claim already exists
+        if !ctx.accounts.claim.to_account_info().data_is_empty() {
+            require_keys_eq!(
+                *ctx.accounts.claim.to_account_info().owner,
+                crate::ID,
+                ErrorCode::InvalidPda
+            );
+        }
         // E30: a claim PDA is created once and never closed.
         require!(
             ctx.accounts.claim.to_account_info().data_is_empty(),
@@ -308,6 +324,14 @@ pub mod pulsar_settlement {
 
         // ---------- frozen check on existing account state ----------
         let state_acc = &ctx.accounts.account_state;
+        // owner check (defense-in-depth) for a funded account state PDA
+        if !state_acc.to_account_info().data_is_empty() {
+            require_keys_eq!(
+                *state_acc.to_account_info().owner,
+                crate::ID,
+                ErrorCode::InvalidPda
+            );
+        }
         let existing_state: Option<AccountState> =
             if state_acc.to_account_info().data_is_empty() {
                 None
@@ -322,8 +346,44 @@ pub mod pulsar_settlement {
         if let Some(s) = &existing_state {
             let active = (s.freeze_kind == 1 && now_ts < s.frozen_until)
                 || (s.freeze_kind == 2 && (s.order_end == 0 || now_ts < s.order_end));
-            require!(!active, ErrorCode::Frozen);
+                        require!(!active, ErrorCode::Frozen);
         }
+
+        // ---------- vault / destination / mint validation (before state writes) ----------
+        require_keys_eq!(ctx.accounts.vault.key(), config.vault, ErrorCode::BadVault);
+        require_keys_eq!(
+            *ctx.accounts.vault.to_account_info().owner,
+            anchor_spl::token::ID,
+            ErrorCode::BadVault
+        );
+        require!(ctx.accounts.vault.mint == config.mint, ErrorCode::BadMint);
+        require_keys_eq!(
+            ctx.accounts.vault.owner,
+            config.vault_authority,
+            ErrorCode::BadVault
+        );
+        require_keys_eq!(
+            ctx.accounts.vault_authority.key(),
+            config.vault_authority,
+            ErrorCode::BadVault
+        );
+        require!(ctx.accounts.mint.decimals == config.decimals, ErrorCode::BadMint);
+        require!(
+            ctx.accounts.destination.mint == config.mint,
+            ErrorCode::BadMint
+        );
+        require_keys_eq!(ctx.accounts.destination.owner, wallet, ErrorCode::BadDestination);
+        let expected_destination = get_associated_token_address(&wallet, &config.mint);
+        require_keys_eq!(
+            ctx.accounts.destination.key(),
+            expected_destination,
+            ErrorCode::BadDestination
+        );
+        require_keys_eq!(
+            ctx.accounts.token_program.key(),
+            config.token_program,
+            ErrorCode::BadVault
+        );
 
         // ---------- credit / state transition checks ----------
         if credit_flag == 1 {
@@ -462,37 +522,6 @@ pub mod pulsar_settlement {
         st.wallet = wallet;
         write_account(&ctx.accounts.account_state, AccountState::DISCRIMINATOR, &st)?;
 
-        // ---------- vault / destination checks ----------
-        require_keys_eq!(ctx.accounts.vault.key(), config.vault, ErrorCode::BadVault);
-        require_keys_eq!(
-            *ctx.accounts.vault.to_account_info().owner,
-            anchor_spl::token::ID,
-            ErrorCode::BadVault
-        );
-        require!(ctx.accounts.vault.mint == config.mint, ErrorCode::BadMint);
-        require_keys_eq!(
-            ctx.accounts.vault.owner,
-            config.vault_authority,
-            ErrorCode::BadVault
-        );
-        require!(
-            ctx.accounts.destination.mint == config.mint,
-            ErrorCode::BadMint
-        );
-        require_keys_eq!(ctx.accounts.destination.owner, wallet, ErrorCode::BadDestination);
-        // destination must be the canonical associated token account of wallet
-        let expected_destination = get_associated_token_address(&wallet, &config.mint);
-        require_keys_eq!(
-            ctx.accounts.destination.key(),
-            expected_destination,
-            ErrorCode::BadDestination
-        );
-        require_keys_eq!(
-            ctx.accounts.token_program.key(),
-            config.token_program,
-            ErrorCode::BadVault
-        );
-
         // ---------- token transfer ----------
         let vault_authority_bump = config.vault_authority_bump;
         let seeds: &[&[u8]] = &[b"vault_authority", &[vault_authority_bump]];
@@ -509,6 +538,20 @@ pub mod pulsar_settlement {
             signer,
         );
         token::transfer_checked(cpi_ctx, amount, config.decimals)?;
+
+        // emit WithdrawEvent after successful transfer
+        let clock = Clock::get()?;
+        emit!(WithdrawEvent {
+            wallet,
+            destination: ctx.accounts.destination.key(),
+            amount,
+            kind: r.kind,
+            id: r.id,
+            new_seq: w_new_seq,
+            new_balance: w_new_balance,
+            slot: clock.slot,
+            ts: clock.unix_timestamp,
+        });
 
         Ok(())
     }
@@ -600,6 +643,34 @@ pub mod pulsar_settlement {
         config.paused = false;
         Ok(())
     }
+
+    // TEST-ONLY helper: populate previous_signers / previous_valid_until_ts so
+    // the withdraw previous-signer path can be exercised. Requires two current
+    // threshold signers. Compiled only with the non-default `test-instructions`
+    // feature; absent from production builds.
+    #[cfg(feature = "test-instructions")]
+    pub fn set_previous_signers_test(
+        ctx: Context<SetPreviousSignersTest>,
+        previous: [Pubkey; 3],
+        valid_until_ts: i64,
+    ) -> Result<()> {
+        require!(
+            ctx.accounts.config.signers.contains(&ctx.accounts.authority1.key()),
+            ErrorCode::Unauthorized
+        );
+        require!(
+            ctx.accounts.config.signers.contains(&ctx.accounts.authority2.key()),
+            ErrorCode::Unauthorized
+        );
+        require!(
+            ctx.accounts.authority1.key() != ctx.accounts.authority2.key(),
+            ErrorCode::BadSigners
+        );
+        let config = &mut ctx.accounts.config;
+        config.previous_signers = previous;
+        config.previous_valid_until_ts = valid_until_ts;
+        Ok(())
+    }
 }
 
 // ---------- accounts ----------
@@ -682,6 +753,15 @@ pub struct Unpause<'info> {
     #[account(mut, seeds = [b"config"], bump = config.bump)]
     pub config: Account<'info, Config>,
     pub authority: Signer<'info>,
+}
+
+#[cfg(feature = "test-instructions")]
+#[derive(Accounts)]
+pub struct SetPreviousSignersTest<'info> {
+    #[account(mut, seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    pub authority1: Signer<'info>,
+    pub authority2: Signer<'info>,
 }
 
 // ---------- state structs ----------
@@ -779,6 +859,19 @@ impl MatchSettlement {
 pub struct DepositEvent {
     pub wallet: Pubkey,
     pub amount: u64,
+    pub slot: u64,
+    pub ts: i64,
+}
+
+#[event]
+pub struct WithdrawEvent {
+    pub wallet: Pubkey,
+    pub destination: Pubkey,
+    pub amount: u64,
+    pub kind: u8,
+    pub id: [u8; 32],
+    pub new_seq: u64,
+    pub new_balance: u64,
     pub slot: u64,
     pub ts: i64,
 }
