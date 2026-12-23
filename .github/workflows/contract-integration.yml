@@ -53,9 +53,17 @@ jobs:
 
       - name: Create test wallet
         run: |
-          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
           mkdir -p "$HOME/.config/solana"
-          solana-keygen new --no-bip39-passphrase --force --outfile "$HOME/.config/solana/id.json"
+          node <<'NODE'
+          const fs = require('fs');
+          const { generateKeyPairSync } = require('crypto');
+          const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+          const privateDer = privateKey.export({ type: 'pkcs8', format: 'der' });
+          const publicDer = publicKey.export({ type: 'spki', format: 'der' });
+          const seed = privateDer.slice(-32);
+          const pub = publicDer.slice(-32);
+          fs.writeFileSync(process.env.HOME + '/.config/solana/id.json', JSON.stringify([...seed, ...pub]));
+          NODE
 
       - name: Build Anchor program (SBF)
         run: |
