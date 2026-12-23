@@ -65,21 +65,45 @@ jobs:
           fs.writeFileSync(process.env.HOME + '/.config/solana/id.json', JSON.stringify([...seed, ...pub]));
           NODE
 
-      - name: Build Anchor program (SBF)
+      - name: Build Anchor program (SBF, test features)
         run: |
           export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
-          anchor build
+          anchor build -- --features test-instructions
 
       - name: TypeScript contract typecheck
         run: ./node_modules/.bin/tsc --noEmit -p tsconfig.contract.json
 
+      - name: Start local validator with fixtures
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          rm -rf test-ledger
+          solana-test-validator --reset --ledger test-ledger \
+            --bpf-program 3UfkM42kEKmuKG4fnPXQExaT3MipqNoA58FLX1wQPGaG target/deploy/pulsar_settlement.so \
+            --account-dir tests/contract/fixtures \
+            > validator.log 2>&1 &
+          echo $! > validator.pid
+          for i in $(seq 1 60); do
+            if solana cluster-version --url http://127.0.0.1:8899 >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          solana cluster-version --url http://127.0.0.1:8899
+
       - name: Run contract integration tests
         run: |
           export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
-          anchor test --skip-build
+          export ANCHOR_PROVIDER_URL=http://127.0.0.1:8899
+          export ANCHOR_WALLET="$HOME/.config/solana/id.json"
+          anchor test --skip-build --skip-local-validator --skip-deploy
+
+      - name: Stop local validator
+        if: always()
+        run: |
+          if [ -f validator.pid ]; then kill $(cat validator.pid) 2>/dev/null || true; fi
+          wait $(cat validator.pid) 2>/dev/null || true
 
       - name: Upload validator/program artifacts info
         if: always()
         run: |
           ls -la target/deploy || true
           sha256sum target/deploy/pulsar_settlement.so || true
+          tail -50 validator.log 2>/dev/null || true
