@@ -389,7 +389,7 @@ pub mod pulsar_settlement {
         if credit_flag == 1 {
             let (prev_seq, prev_balance) = match &existing_state {
                 None => (0u64, 0u64),
-                Some(s) => (s.seq, s.balance),
+                Some(s) => (s.seq, s.available),
             };
             require!(
                 c_prev_seq == prev_seq && c_prev_balance == prev_balance,
@@ -407,7 +407,7 @@ pub mod pulsar_settlement {
             require!(existing_state.is_some(), ErrorCode::AccountMissing);
             let s = existing_state.as_ref().unwrap();
             require!(
-                w_prev_seq == s.seq && w_prev_balance == s.balance,
+                w_prev_seq == s.seq && w_prev_balance == s.available,
                 ErrorCode::StatePrevMismatch
             );
         }
@@ -498,7 +498,8 @@ pub mod pulsar_settlement {
                 bump: acc_bump,
                 wallet,
                 seq: 0,
-                balance: 0,
+                available: 0,
+                reserved: 0,
                 freeze_kind: 0,
                 reason_code: 0,
                 frozen_by: Pubkey::default(),
@@ -518,7 +519,7 @@ pub mod pulsar_settlement {
             },
         };
         st.seq = w_new_seq;
-        st.balance = w_new_balance;
+        st.available = w_new_balance;
         st.wallet = wallet;
         write_account(&ctx.accounts.account_state, AccountState::DISCRIMINATOR, &st)?;
 
@@ -556,8 +557,178 @@ pub mod pulsar_settlement {
         Ok(())
     }
 
+    pub fn reserve_match(
+        ctx: Context<ReserveMatch>,
+        match_id: [u8; 32],
+        stake: u64,
+    ) -> Result<()> {
+        let config = &ctx.accounts.config;
+        let player_a = ctx.accounts.player_a.key();
+        let player_b = ctx.accounts.player_b.key();
+        let now_ts = Clock::get()?.unix_timestamp;
+
+        // paused (E15)
+        require!(!config.paused, ErrorCode::Paused);
+        // exit mode (E73)
+        require!(!config.exit_mode, ErrorCode::ExitModeActive);
+        // match_id non-zero (E08)
+        require!(match_id != [0u8; 32], ErrorCode::BadId);
+        // stake > 0 (E16)
+        require!(stake > 0, ErrorCode::BadAmount);
+        // players distinct and non-zero (E08)
+        require!(
+            player_a != Pubkey::default() && player_b != Pubkey::default(),
+            ErrorCode::BadPlayers
+        );
+        require!(player_a != player_b, ErrorCode::BadPlayers);
+
+        // escrow PDA (E03/E72)
+        let (escrow_pda, escrow_bump) =
+            Pubkey::find_program_address(&[b"match_escrow", match_id.as_slice()], ctx.program_id);
+        require_keys_eq!(escrow_pda, ctx.accounts.match_escrow.key(), ErrorCode::InvalidPda);
+        if !ctx.accounts.match_escrow.to_account_info().data_is_empty() {
+            require_keys_eq!(
+                *ctx.accounts.match_escrow.to_account_info().owner,
+                crate::ID,
+                ErrorCode::InvalidPda
+            );
+        }
+        require!(
+            ctx.accounts.match_escrow.to_account_info().data_is_empty(),
+            ErrorCode::MatchStateInvalid
+        );
+
+        // account state A (E03/E46/E01/E67)
+        let (as_a_pda, _) =
+            Pubkey::find_program_address(&[b"account", player_a.as_ref()], ctx.program_id);
+        require_keys_eq!(as_a_pda, ctx.accounts.account_state_a.key(), ErrorCode::InvalidPda);
+        // account state B
+        let (as_b_pda, _) =
+            Pubkey::find_program_address(&[b"account", player_b.as_ref()], ctx.program_id);
+        require_keys_eq!(as_b_pda, ctx.accounts.account_state_b.key(), ErrorCode::InvalidPda);
+
+        // owner checks
+        if !ctx.accounts.account_state_a.to_account_info().data_is_empty() {
+            require_keys_eq!(
+                *ctx.accounts.account_state_a.to_account_info().owner,
+                crate::ID,
+                ErrorCode::InvalidPda
+            );
+        }
+        if !ctx.accounts.account_state_b.to_account_info().data_is_empty() {
+            require_keys_eq!(
+                *ctx.accounts.account_state_b.to_account_info().owner,
+                crate::ID,
+                ErrorCode::InvalidPda
+            );
+        }
+        require!(
+            !ctx.accounts.account_state_a.to_account_info().data_is_empty(),
+            ErrorCode::AccountMissing
+        );
+        require!(
+            !ctx.accounts.account_state_b.to_account_info().data_is_empty(),
+            ErrorCode::AccountMissing
+        );
+
+        let mut st_a = AccountState::try_deserialize(
+            &mut &ctx.accounts.account_state_a.to_account_info().data.borrow()[..],
+        )?;
+        let mut st_b = AccountState::try_deserialize(
+            &mut &ctx.accounts.account_state_b.to_account_info().data.borrow()[..],
+        )?;
+        require!(st_a.version == 2, ErrorCode::BadVersion);
+        require!(st_b.version == 2, ErrorCode::BadVersion);
+        require!(st_a.wallet == player_a, ErrorCode::WalletMismatch);
+        require!(st_b.wallet == player_b, ErrorCode::WalletMismatch);
+
+        // frozen check (E45) for both players
+        let active_a = (st_a.freeze_kind == 1 && now_ts < st_a.frozen_until)
+            || (st_a.freeze_kind == 2 && (st_a.order_end == 0 || now_ts < st_a.order_end));
+        require!(!active_a, ErrorCode::Frozen);
+        let active_b = (st_b.freeze_kind == 1 && now_ts < st_b.frozen_until)
+            || (st_b.freeze_kind == 2 && (st_b.order_end == 0 || now_ts < st_b.order_end));
+        require!(!active_b, ErrorCode::Frozen);
+
+        // available >= stake (E21)
+        require!(st_a.available >= stake, ErrorCode::StateBalanceUnderflow);
+        require!(st_b.available >= stake, ErrorCode::StateBalanceUnderflow);
+
+        // checked arithmetic
+        let new_avail_a = st_a
+            .available
+            .checked_sub(stake)
+            .ok_or(ErrorCode::MathOverflow)?;
+        let new_reserved_a = st_a
+            .reserved
+            .checked_add(stake)
+            .ok_or(ErrorCode::MathOverflow)?;
+        let new_seq_a = st_a.seq.checked_add(1).ok_or(ErrorCode::MathOverflow)?;
+        let new_avail_b = st_b
+            .available
+            .checked_sub(stake)
+            .ok_or(ErrorCode::MathOverflow)?;
+        let new_reserved_b = st_b
+            .reserved
+            .checked_add(stake)
+            .ok_or(ErrorCode::MathOverflow)?;
+        let new_seq_b = st_b.seq.checked_add(1).ok_or(ErrorCode::MathOverflow)?;
+
+        // create escrow PDA
+        create_pda(
+            &ctx.accounts.payer,
+            &ctx.accounts.match_escrow,
+            8 + MatchEscrow::SIZE,
+            &[b"match_escrow", match_id.as_slice()],
+            escrow_bump,
+            &ctx.accounts.system_program,
+        )?;
+
+        // write account states
+        st_a.seq = new_seq_a;
+        st_a.available = new_avail_a;
+        st_a.reserved = new_reserved_a;
+        write_account(&ctx.accounts.account_state_a, AccountState::DISCRIMINATOR, &st_a)?;
+
+        st_b.seq = new_seq_b;
+        st_b.available = new_avail_b;
+        st_b.reserved = new_reserved_b;
+        write_account(&ctx.accounts.account_state_b, AccountState::DISCRIMINATOR, &st_b)?;
+
+        // write escrow
+        let escrow = MatchEscrow {
+            version: 1,
+            bump: escrow_bump,
+            match_id,
+            player_a,
+            player_b,
+            stake,
+            status: 0,
+            reserved_a: stake,
+            reserved_b: stake,
+            created_at: now_ts,
+            closed_at: 0,
+        };
+        write_account(&ctx.accounts.match_escrow, MatchEscrow::DISCRIMINATOR, &escrow)?;
+
+        let clock = Clock::get()?;
+        emit!(MatchReserved {
+            match_id,
+            player_a,
+            player_b,
+            stake,
+            slot: clock.slot,
+            ts: clock.unix_timestamp,
+        });
+
+        Ok(())
+    }
+
     pub fn deposit(ctx: Context<Deposit>, amount: u64) -> Result<()> {
         let config = &ctx.accounts.config;
+        let wallet = ctx.accounts.wallet.key();
+        let now_slot = Clock::get()?.slot;
+        let now_ts = Clock::get()?.unix_timestamp;
 
         // paused check (E15)
         require!(!config.paused, ErrorCode::Paused);
@@ -594,11 +765,99 @@ pub mod pulsar_settlement {
         require!(ctx.accounts.source.mint == config.mint, ErrorCode::BadMint);
         require_keys_eq!(
             ctx.accounts.source.owner,
-            ctx.accounts.wallet.key(),
+            wallet,
             ErrorCode::BadDestination
         );
 
-        // transfer_checked (E66 on failure)
+        // AccountState PDA (E03/E67)
+        let (account_pda, account_bump) =
+            Pubkey::find_program_address(&[b"account", wallet.as_ref()], ctx.program_id);
+        require_keys_eq!(account_pda, ctx.accounts.account_state.key(), ErrorCode::InvalidPda);
+
+        // Load existing state if present.
+        let existing_state: Option<AccountState> =
+            if ctx.accounts.account_state.to_account_info().data_is_empty() {
+                None
+            } else {
+                require_keys_eq!(
+                    *ctx.accounts.account_state.to_account_info().owner,
+                    crate::ID,
+                    ErrorCode::InvalidPda
+                );
+                let st = AccountState::try_deserialize(
+                    &mut &ctx.accounts.account_state.to_account_info().data.borrow()[..],
+                )?;
+                require!(st.version == 2, ErrorCode::BadVersion);
+                require!(st.wallet == wallet, ErrorCode::WalletMismatch);
+                Some(st)
+            };
+
+        // checked addition (E03/E22)
+        let new_available = (existing_state
+            .as_ref()
+            .map(|s| s.available)
+            .unwrap_or(0))
+            .checked_add(amount)
+            .ok_or(ErrorCode::MathOverflow)?;
+        let new_reserved = existing_state
+            .as_ref()
+            .map(|s| s.reserved)
+            .unwrap_or(0);
+        let new_seq = existing_state
+            .as_ref()
+            .map(|s| s.seq)
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(ErrorCode::MathOverflow)?;
+
+        // Create AccountState if absent.
+        if existing_state.is_none() {
+            create_pda(
+                &ctx.accounts.wallet,
+                &ctx.accounts.account_state,
+                8 + AccountState::SIZE,
+                &[b"account", wallet.as_ref()],
+                account_bump,
+                &ctx.accounts.system_program,
+            )?;
+        }
+
+        // Write authoritative state before the token transfer.
+        let mut st = match existing_state {
+            Some(s) => s,
+            None => AccountState {
+                version: 2,
+                bump: account_bump,
+                wallet,
+                seq: 0,
+                available: 0,
+                reserved: 0,
+                freeze_kind: 0,
+                reason_code: 0,
+                frozen_by: Pubkey::default(),
+                evidence_hash: [0u8; 32],
+                applied_slot: 0,
+                applied_at: 0,
+                frozen_until: 0,
+                order_end: 0,
+                basis_doc_hash: [0u8; 32],
+                r5_market: 0,
+                dispute_id: [0u8; 32],
+                last_freeze_end: 0,
+                last_risk_freeze_by: Pubkey::default(),
+                risk_window_start: 0,
+                risk_total_secs: 0,
+                risk_freeze_count: 0,
+            },
+        };
+        st.version = 2;
+        st.bump = account_bump;
+        st.wallet = wallet;
+        st.seq = new_seq;
+        st.available = new_available;
+        st.reserved = new_reserved;
+        // transfer_checked first (E66 on failure) so a failed transfer leaves
+        // AccountState unchanged (atomic deposit).
         let cpi_accounts = TransferChecked {
             from: ctx.accounts.source.to_account_info(),
             mint: ctx.accounts.mint.to_account_info(),
@@ -612,11 +871,16 @@ pub mod pulsar_settlement {
         token::transfer_checked(cpi_ctx, amount, config.decimals)
             .map_err(|_| ErrorCode::TokenTransferFailed)?;
 
+        write_account(&ctx.accounts.account_state, AccountState::DISCRIMINATOR, &st)?;
+
         // event after successful transfer
         let clock = Clock::get()?;
         emit!(DepositEvent {
-            wallet: ctx.accounts.wallet.key(),
+            wallet,
             amount,
+            new_seq,
+            new_available,
+            new_reserved,
             slot: clock.slot,
             ts: clock.unix_timestamp,
         });
@@ -669,6 +933,17 @@ pub mod pulsar_settlement {
         let config = &mut ctx.accounts.config;
         config.previous_signers = previous;
         config.previous_valid_until_ts = valid_until_ts;
+        Ok(())
+    }
+
+    #[cfg(feature = "test-instructions")]
+    pub fn set_exit_mode_test(ctx: Context<SetExitModeTest>, enabled: bool) -> Result<()> {
+        require!(
+            ctx.accounts.config.signers.contains(&ctx.accounts.authority.key()),
+            ErrorCode::Unauthorized
+        );
+        let config = &mut ctx.accounts.config;
+        config.exit_mode = enabled;
         Ok(())
     }
 }
@@ -739,6 +1014,34 @@ pub struct Deposit<'info> {
     pub mint: Account<'info, Mint>,
     /// CHECK: token program, validated in the instruction
     pub token_program: UncheckedAccount<'info>,
+    /// CHECK: account state PDA, validated and created in the instruction
+    #[account(mut)]
+    pub account_state: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
+}
+
+#[derive(Accounts)]
+pub struct ReserveMatch<'info> {
+    #[account(mut)]
+    pub player_a: Signer<'info>,
+    #[account(mut)]
+    pub player_b: Signer<'info>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// CHECK: account state A, validated in the instruction
+    #[account(mut)]
+    pub account_state_a: UncheckedAccount<'info>,
+    /// CHECK: account state B, validated in the instruction
+    #[account(mut)]
+    pub account_state_b: UncheckedAccount<'info>,
+    /// CHECK: match escrow PDA, created in the instruction
+    #[account(mut)]
+    pub match_escrow: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
 }
 
 #[derive(Accounts)]
@@ -762,6 +1065,14 @@ pub struct SetPreviousSignersTest<'info> {
     pub config: Account<'info, Config>,
     pub authority1: Signer<'info>,
     pub authority2: Signer<'info>,
+}
+
+#[cfg(feature = "test-instructions")]
+#[derive(Accounts)]
+pub struct SetExitModeTest<'info> {
+    #[account(mut, seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    pub authority: Signer<'info>,
 }
 
 // ---------- state structs ----------
@@ -794,7 +1105,8 @@ pub struct AccountState {
     pub bump: u8,
     pub wallet: Pubkey,
     pub seq: u64,
-    pub balance: u64,
+    pub available: u64,
+    pub reserved: u64,
     pub freeze_kind: u8,
     pub reason_code: u8,
     pub frozen_by: Pubkey,
@@ -813,7 +1125,7 @@ pub struct AccountState {
     pub risk_freeze_count: u32,
 }
 impl AccountState {
-    pub const SIZE: usize = 274;
+    pub const SIZE: usize = 282;
 }
 
 #[account]
@@ -853,12 +1165,33 @@ impl MatchSettlement {
     pub const SIZE: usize = 213;
 }
 
+#[account]
+pub struct MatchEscrow {
+    pub version: u8,
+    pub bump: u8,
+    pub match_id: [u8; 32],
+    pub player_a: Pubkey,
+    pub player_b: Pubkey,
+    pub stake: u64,
+    pub status: u8,
+    pub reserved_a: u64,
+    pub reserved_b: u64,
+    pub created_at: i64,
+    pub closed_at: i64,
+}
+impl MatchEscrow {
+    pub const SIZE: usize = 139;
+}
+
 // ---------- events ----------
 
 #[event]
 pub struct DepositEvent {
     pub wallet: Pubkey,
     pub amount: u64,
+    pub new_seq: u64,
+    pub new_available: u64,
+    pub new_reserved: u64,
     pub slot: u64,
     pub ts: i64,
 }
@@ -872,6 +1205,16 @@ pub struct WithdrawEvent {
     pub id: [u8; 32],
     pub new_seq: u64,
     pub new_balance: u64,
+    pub slot: u64,
+    pub ts: i64,
+}
+
+#[event]
+pub struct MatchReserved {
+    pub match_id: [u8; 32],
+    pub player_a: Pubkey,
+    pub player_b: Pubkey,
+    pub stake: u64,
     pub slot: u64,
     pub ts: i64,
 }
@@ -1219,4 +1562,10 @@ pub enum ErrorCode {
     InvalidTokenProgram,
     #[msg("E66: token transfer failed")]
     TokenTransferFailed,
+    #[msg("E22: math overflow")]
+    MathOverflow,
+    #[msg("E72: match state invalid")]
+    MatchStateInvalid,
+    #[msg("E73: exit mode active")]
+    ExitModeActive,
 }

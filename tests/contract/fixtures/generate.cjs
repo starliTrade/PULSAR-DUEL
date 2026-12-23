@@ -40,14 +40,15 @@ const expiredWallet = Keypair.fromSeed(Buffer.alloc(32, 0x52));
 
 function accountStateData(wallet, freezeKind, frozenUntil) {
   const disc = sha256Discriminator("AccountState");
-  const buf = Buffer.alloc(282);
+  const buf = Buffer.alloc(290);
   let o = 0;
   disc.copy(buf, o); o += 8;
-  buf.writeUInt8(1, o); o += 1; // version
+  buf.writeUInt8(2, o); o += 1; // version
   buf.writeUInt8(255, o); o += 1; // bump
   wallet.toBuffer().copy(buf, o); o += 32;
   u64(buf, o, 2); o += 8; // seq
-  u64(buf, o, 5_000_000); o += 8; // balance
+  u64(buf, o, 5_000_000); o += 8; // available
+  u64(buf, o, 0); o += 8; // reserved
   buf.writeUInt8(freezeKind, o); o += 1; // freeze_kind
   buf.writeUInt8(1, o); o += 1; // reason_code
   Buffer.alloc(32).copy(buf, o); o += 32; // frozen_by
@@ -64,7 +65,7 @@ function accountStateData(wallet, freezeKind, frozenUntil) {
   i64(buf, o, 0); o += 8; // risk_window_start
   u64(buf, o, 0); o += 8; // risk_total_secs
   buf.writeUInt32LE(0, o); o += 4; // risk_freeze_count
-  if (o !== 282) throw new Error(`AccountState size ${o}`);
+  if (o !== 290) throw new Error(`AccountState size ${o}`);
   return buf;
 }
 
