@@ -339,7 +339,7 @@ pub mod pulsar_settlement {
                 let st = AccountState::try_deserialize(
                     &mut &state_acc.to_account_info().data.borrow()[..],
                 )?;
-                require!(st.version == 1, ErrorCode::BadVersion);
+                require!(st.version == 2, ErrorCode::BadVersion);
                 require!(st.wallet == wallet, ErrorCode::WalletMismatch);
                 Some(st)
             };

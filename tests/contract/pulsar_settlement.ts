@@ -2321,8 +2321,8 @@ describe("pulsar_settlement", () => {
     const checks: { label: string; account: PublicKey; size: number }[] = [
       { label: "match_settlement", account: msPda, size: 221 },
       { label: "claim", account: paid.built.claim, size: 115 },
-      { label: "account_state", account: paid.built.accountState, size: 282 },
-      { label: "config", account: config, size: 378 },
+      { label: "account_state", account: paid.built.accountState, size: 290 },
+      { label: "config", account: config, size: 722 },
     ];
     for (const c of checks) {
       const info = await conn.getAccountInfo(c.account);
@@ -2702,6 +2702,9 @@ describe("pulsar_settlement", () => {
         source,
         mint,
         tokenProgram: TOKEN_PROGRAM_ID,
+        accountState: pdaAccountState(wallet),
+        systemProgram: SystemProgram.programId,
+        rent: SYSVAR_RENT_PUBKEY,
       })
       .instruction();
   }
@@ -2880,6 +2883,9 @@ describe("pulsar_settlement", () => {
       source: ata,
       mint,
       tokenProgram: TOKEN_PROGRAM_ID,
+      accountState: pdaAccountState(U.publicKey),
+      systemProgram: SystemProgram.programId,
+      rent: SYSVAR_RENT_PUBKEY,
     }).instruction();
     const tx = await compileV0([ix], [U]);
     for (const k of ix.keys) {
@@ -2905,6 +2911,9 @@ describe("pulsar_settlement", () => {
       source: ata,
       mint: PublicKey.default, // wrong mint -> account not found / bad
       tokenProgram: TOKEN_PROGRAM_ID,
+      accountState: pdaAccountState(U.publicKey),
+      systemProgram: SystemProgram.programId,
+      rent: SYSVAR_RENT_PUBKEY,
     }).instruction();
     const tx = await compileV0([ix], [U]);
     for (const k of ix.keys) {
@@ -2928,6 +2937,9 @@ describe("pulsar_settlement", () => {
       source: ata,
       mint,
       tokenProgram: SystemProgram.programId, // wrong
+      accountState: pdaAccountState(U.publicKey),
+      systemProgram: SystemProgram.programId,
+      rent: SYSVAR_RENT_PUBKEY,
     }).instruction();
     const tx = await compileV0([ix], [U]);
     for (const k of ix.keys) {
