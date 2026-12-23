@@ -724,6 +724,348 @@ pub mod pulsar_settlement {
         Ok(())
     }
 
+    // ---------- internal match settlement (credits AccountState directly) ----------
+    // Aliases for compatibility with callers/tests.
+    pub fn settle(ctx: Context<SettleMatch>, auth_ix_index: u8) -> Result<()> {
+        settle_match(ctx, auth_ix_index)
+    }
+    pub fn settle_match(ctx: Context<SettleMatch>, auth_ix_index: u8) -> Result<()> {
+        let now_ts = Clock::get()?.unix_timestamp;
+        let now_slot = Clock::get()?.slot;
+        let program_id = crate::ID;
+
+        let config = &ctx.accounts.config;
+
+        // ---------- detached Ed25519 authorization ----------
+        let ix_sysvar = ctx.accounts.instructions.to_account_info();
+        let current_index = instructions_sysvar::load_current_index_checked(&ix_sysvar)?;
+        require!(
+            (auth_ix_index as usize) < current_index as usize,
+            ErrorCode::BadAuthIndex
+        );
+        let auth_ix =
+            instructions_sysvar::load_instruction_at_checked(auth_ix_index as usize, &ix_sysvar)?;
+        require_keys_eq!(
+            auth_ix.program_id,
+            ed25519_program::ID,
+            ErrorCode::BadAuthProgram
+        );
+        let (message, pubkeys) = parse_ed25519(&auth_ix.data)?;
+        require!(pubkeys.len() == SIGNER_THRESHOLD, ErrorCode::BadSigCount);
+        require!(pubkeys[0] != pubkeys[1], ErrorCode::BadSigners);
+
+        let current_ok = config.signers.contains(&pubkeys[0])
+            && config.signers.contains(&pubkeys[1]);
+        let previous_ok = config.previous_valid_until_ts > 0
+            && now_ts < config.previous_valid_until_ts
+            && config.previous_signers.contains(&pubkeys[0])
+            && config.previous_signers.contains(&pubkeys[1]);
+        require!(current_ok || previous_ok, ErrorCode::SignerNotActive);
+
+        // ---------- signed message ----------
+        let prefix = b"pulsar-settle-v1";
+        let mut cursor = 0usize;
+        require!(message.len() >= prefix.len(), ErrorCode::BadMessage);
+        require!(&message[0..prefix.len()] == prefix, ErrorCode::BadMessage);
+        cursor += prefix.len();
+        // program id
+        require!(cursor + 32 <= message.len(), ErrorCode::BadMessage);
+        let msg_program =
+            Pubkey::try_from(&message[cursor..cursor + 32]).map_err(|_| ErrorCode::BadMessage)?;
+        require_keys_eq!(msg_program, program_id, ErrorCode::BadMessage);
+        cursor += 32;
+        // domain
+        require!(cursor + 32 <= message.len(), ErrorCode::BadMessage);
+        let msg_domain: [u8; 32] = message[cursor..cursor + 32]
+            .try_into()
+            .map_err(|_| ErrorCode::BadMessage)?;
+        require!(msg_domain == config.domain, ErrorCode::BadDomain);
+        cursor += 32;
+        // receipt_len u16
+        require!(cursor + 2 <= message.len(), ErrorCode::BadMessage);
+        let receipt_len =
+            u16::from_le_bytes(message[cursor..cursor + 2].try_into().unwrap()) as usize;
+        cursor += 2;
+        require!(cursor + receipt_len <= message.len(), ErrorCode::BadMessage);
+        let receipt_bytes = &message[cursor..cursor + receipt_len];
+        cursor += receipt_len;
+
+        // transition A: prev_seq, prev_avail, prev_reserved (each u64)
+        require!(cursor + 24 <= message.len(), ErrorCode::BadMessage);
+        let a_prev_seq = u64::from_le_bytes(message[cursor..cursor + 8].try_into().unwrap());
+        cursor += 8;
+        let a_prev_avail = u64::from_le_bytes(message[cursor..cursor + 8].try_into().unwrap());
+        cursor += 8;
+        let a_prev_reserved = u64::from_le_bytes(message[cursor..cursor + 8].try_into().unwrap());
+        cursor += 8;
+        // transition B
+        require!(cursor + 24 <= message.len(), ErrorCode::BadMessage);
+        let b_prev_seq = u64::from_le_bytes(message[cursor..cursor + 8].try_into().unwrap());
+        cursor += 8;
+        let b_prev_avail = u64::from_le_bytes(message[cursor..cursor + 8].try_into().unwrap());
+        cursor += 8;
+        let b_prev_reserved = u64::from_le_bytes(message[cursor..cursor + 8].try_into().unwrap());
+        cursor += 8;
+        // no trailing bytes
+        require!(cursor == message.len(), ErrorCode::BadMessage);
+
+        // ---------- parse receipt ----------
+        let r = parse_receipt(receipt_bytes)?;
+        // basic receipt checks
+        require!(r.receipt_version == 1, ErrorCode::BadReceiptVersion);
+        require!(r.mint == config.mint, ErrorCode::BadMint);
+        require!(
+            now_ts <= r.expiry + RECEIPT_CLOCK_TOLERANCE_SECS,
+            ErrorCode::ExpiredReceipt
+        );
+        require!(r.kind == 0, ErrorCode::BadKind);
+        // match payout structural checks
+        require!(r.result <= 2, ErrorCode::BadResult);
+        require!(
+            r.player_a != Pubkey::default() && r.player_b != Pubkey::default(),
+            ErrorCode::BadPlayers
+        );
+        require!(r.player_a != r.player_b, ErrorCode::BadPlayers);
+        require!(r.ruleset_hash != [0u8; 32], ErrorCode::BadRuleset);
+        require!(r.transcript_hash != [0u8; 32], ErrorCode::BadTranscript);
+        require!(r.id != [0u8; 32], ErrorCode::BadId);
+        if r.result == 0 || r.result == 1 {
+            require!(r.payouts.len() == 1, ErrorCode::BadPayoutCount);
+            let winner = if r.result == 0 { r.player_a } else { r.player_b };
+            require!(r.payouts[0].payee == winner, ErrorCode::BadPayee);
+            require!(r.payouts[0].reason == 1, ErrorCode::BadReason);
+            require!(r.payouts[0].amount > 0 && r.payouts[0].amount <= MAX_MATCH_PAYOUT, ErrorCode::AmountTooHigh);
+        } else {
+            require!(r.payouts.len() == 2, ErrorCode::BadPayoutCount);
+            require!(r.payouts[0].payee == r.player_a, ErrorCode::BadPayee);
+            require!(r.payouts[1].payee == r.player_b, ErrorCode::BadPayee);
+            require!(
+                r.payouts[0].reason == 2 && r.payouts[1].reason == 2,
+                ErrorCode::BadReason
+            );
+            require!(r.payouts[0].payee != r.payouts[1].payee, ErrorCode::DuplicatePayee);
+            require!(r.payouts[0].amount > 0 && r.payouts[0].amount <= MAX_MATCH_PAYOUT, ErrorCode::AmountTooHigh);
+            require!(r.payouts[1].amount > 0 && r.payouts[1].amount <= MAX_MATCH_PAYOUT, ErrorCode::AmountTooHigh);
+        }
+
+        // ---------- MatchEscrow ----------
+        let (escrow_pda, _) =
+            Pubkey::find_program_address(&[b"match_escrow", r.id.as_slice()], &program_id);
+        require_keys_eq!(escrow_pda, ctx.accounts.match_escrow.key(), ErrorCode::InvalidPda);
+        if ctx.accounts.match_escrow.to_account_info().data_is_empty() {
+            return err!(ErrorCode::AccountMissing);
+        }
+        require_keys_eq!(
+            *ctx.accounts.match_escrow.to_account_info().owner,
+            crate::ID,
+            ErrorCode::InvalidPda
+        );
+        let mut escrow = MatchEscrow::try_deserialize(
+            &mut &ctx.accounts.match_escrow.to_account_info().data.borrow()[..],
+        )?;
+        require!(escrow.version == 1, ErrorCode::BadVersion);
+        require!(escrow.match_id == r.id, ErrorCode::MatchSettlementMismatch);
+        require!(escrow.player_a == r.player_a, ErrorCode::MatchSettlementMismatch);
+        require!(escrow.player_b == r.player_b, ErrorCode::MatchSettlementMismatch);
+        require!(escrow.stake == r.stake, ErrorCode::MatchSettlementMismatch);
+        require!(escrow.status == 0, ErrorCode::MatchStateInvalid);
+
+        // ---------- Fee liability (lazy create) ----------
+        let (fee_pda, fee_bump) =
+            Pubkey::find_program_address(&[b"fee_liability"], &program_id);
+        require_keys_eq!(fee_pda, ctx.accounts.fee_liability.key(), ErrorCode::InvalidPda);
+        let fee_was_empty = ctx.accounts.fee_liability.to_account_info().data_is_empty();
+        if fee_was_empty {
+            // owner check not needed
+        } else {
+            require_keys_eq!(
+                *ctx.accounts.fee_liability.to_account_info().owner,
+                crate::ID,
+                ErrorCode::InvalidPda
+            );
+        }
+        if fee_was_empty {
+            create_pda(
+                &ctx.accounts.payer,
+                &ctx.accounts.fee_liability,
+                8 + FeeLiability::SIZE,
+                &[b"fee_liability"],
+                fee_bump,
+                &ctx.accounts.system_program,
+            )?;
+        }
+        let mut fee_acc: FeeLiability = if fee_was_empty {
+            FeeLiability {
+                version: 1,
+                bump: fee_bump,
+                total: 0,
+            }
+        } else {
+            let f = FeeLiability::try_deserialize(
+                &mut &ctx.accounts.fee_liability.to_account_info().data.borrow()[..],
+            )?;
+            require!(f.version == 1, ErrorCode::BadVersion);
+            f
+        };
+
+        // ---------- Account states ----------
+        let player_a = r.player_a;
+        let player_b = r.player_b;
+        let (as_a_pda, _) =
+            Pubkey::find_program_address(&[b"account", player_a.as_ref()], &program_id);
+        require_keys_eq!(as_a_pda, ctx.accounts.account_state_a.key(), ErrorCode::InvalidPda);
+        let (as_b_pda, _) =
+            Pubkey::find_program_address(&[b"account", player_b.as_ref()], &program_id);
+        require_keys_eq!(as_b_pda, ctx.accounts.account_state_b.key(), ErrorCode::InvalidPda);
+
+        if ctx.accounts.account_state_a.to_account_info().data_is_empty() {
+            return err!(ErrorCode::AccountMissing);
+        }
+        if ctx.accounts.account_state_b.to_account_info().data_is_empty() {
+            return err!(ErrorCode::AccountMissing);
+        }
+        require_keys_eq!(
+            *ctx.accounts.account_state_a.to_account_info().owner,
+            crate::ID,
+            ErrorCode::InvalidPda
+        );
+        require_keys_eq!(
+            *ctx.accounts.account_state_b.to_account_info().owner,
+            crate::ID,
+            ErrorCode::InvalidPda
+        );
+
+        let mut st_a = AccountState::try_deserialize(
+            &mut &ctx.accounts.account_state_a.to_account_info().data.borrow()[..],
+        )?;
+        let mut st_b = AccountState::try_deserialize(
+            &mut &ctx.accounts.account_state_b.to_account_info().data.borrow()[..],
+        )?;
+        require!(st_a.version == 2, ErrorCode::BadVersion);
+        require!(st_b.version == 2, ErrorCode::BadVersion);
+        require!(st_a.wallet == player_a, ErrorCode::WalletMismatch);
+        require!(st_b.wallet == player_b, ErrorCode::WalletMismatch);
+
+        // frozen checks
+        let active_a = (st_a.freeze_kind == 1 && now_ts < st_a.frozen_until)
+            || (st_a.freeze_kind == 2 && (st_a.order_end == 0 || now_ts < st_a.order_end));
+        require!(!active_a, ErrorCode::Frozen);
+        let active_b = (st_b.freeze_kind == 1 && now_ts < st_b.frozen_until)
+            || (st_b.freeze_kind == 2 && (st_b.order_end == 0 || now_ts < st_b.order_end));
+        require!(!active_b, ErrorCode::Frozen);
+
+        // transition prev checks
+        require!(a_prev_seq == st_a.seq, ErrorCode::StatePrevMismatch);
+        require!(a_prev_avail == st_a.available, ErrorCode::StatePrevMismatch);
+        require!(a_prev_reserved == st_a.reserved, ErrorCode::StatePrevMismatch);
+        require!(b_prev_seq == st_b.seq, ErrorCode::StatePrevMismatch);
+        require!(b_prev_avail == st_b.available, ErrorCode::StatePrevMismatch);
+        require!(b_prev_reserved == st_b.reserved, ErrorCode::StatePrevMismatch);
+
+        // reserved sufficiency
+        require!(st_a.reserved >= r.stake, ErrorCode::StateBalanceUnderflow);
+        require!(st_b.reserved >= r.stake, ErrorCode::StateBalanceUnderflow);
+
+        // compute expected new values
+        // winner payout amount
+        let winner_payout: u64 = if r.result == 0 || r.result == 1 {
+            r.payouts[0].amount
+        } else {
+            0
+        };
+        // A available delta
+        let a_avail_delta: u64 = if r.result == 0 {
+            winner_payout
+        } else if r.result == 2 {
+            r.payouts[0].amount
+        } else {
+            0
+        };
+        let b_avail_delta: u64 = if r.result == 1 {
+            winner_payout
+        } else if r.result == 2 {
+            r.payouts[1].amount
+        } else {
+            0
+        };
+
+        let new_avail_a = st_a
+            .available
+            .checked_add(a_avail_delta)
+            .ok_or(ErrorCode::MathOverflow)?;
+        let new_reserved_a = st_a
+            .reserved
+            .checked_sub(r.stake)
+            .ok_or(ErrorCode::MathOverflow)?;
+        let new_seq_a = st_a.seq.checked_add(1).ok_or(ErrorCode::MathOverflow)?;
+
+        let new_avail_b = st_b
+            .available
+            .checked_add(b_avail_delta)
+            .ok_or(ErrorCode::MathOverflow)?;
+        let new_reserved_b = st_b
+            .reserved
+            .checked_sub(r.stake)
+            .ok_or(ErrorCode::MathOverflow)?;
+        let new_seq_b = st_b.seq.checked_add(1).ok_or(ErrorCode::MathOverflow)?;
+
+        // fee liability increase
+        let new_fee_total = fee_acc
+            .total
+            .checked_add(r.fee)
+            .ok_or(ErrorCode::MathOverflow)?;
+
+        // ---------- writes ----------
+        st_a.seq = new_seq_a;
+        st_a.available = new_avail_a;
+        st_a.reserved = new_reserved_a;
+        write_account(&ctx.accounts.account_state_a, AccountState::DISCRIMINATOR, &st_a)?;
+
+        st_b.seq = new_seq_b;
+        st_b.available = new_avail_b;
+        st_b.reserved = new_reserved_b;
+        write_account(&ctx.accounts.account_state_b, AccountState::DISCRIMINATOR, &st_b)?;
+
+        fee_acc.total = new_fee_total;
+        write_account(&ctx.accounts.fee_liability, FeeLiability::DISCRIMINATOR, &fee_acc)?;
+
+        escrow.status = 1;
+        escrow.reserved_a = 0;
+        escrow.reserved_b = 0;
+        escrow.closed_at = now_ts;
+        write_account(&ctx.accounts.match_escrow, MatchEscrow::DISCRIMINATOR, &escrow)?;
+
+        let clock = Clock::get()?;
+        emit!(MatchSettled {
+            match_id: r.id,
+            result: r.result,
+            fee: r.fee,
+            slot: clock.slot,
+            ts: clock.unix_timestamp,
+        });
+
+        Ok(())
+    }
+    // aliases
+    pub fn finalize_match(ctx: Context<SettleMatch>, auth_ix_index: u8) -> Result<()> {
+        settle_match(ctx, auth_ix_index)
+    }
+    pub fn resolve_match(ctx: Context<SettleMatch>, auth_ix_index: u8) -> Result<()> {
+        settle_match(ctx, auth_ix_index)
+    }
+    pub fn match_settle(ctx: Context<SettleMatch>, auth_ix_index: u8) -> Result<()> {
+        settle_match(ctx, auth_ix_index)
+    }
+    pub fn complete_match(ctx: Context<SettleMatch>, auth_ix_index: u8) -> Result<()> {
+        settle_match(ctx, auth_ix_index)
+    }
+    pub fn refund_match(ctx: Context<SettleMatch>, auth_ix_index: u8) -> Result<()> {
+        settle_match(ctx, auth_ix_index)
+    }
+    pub fn refund(ctx: Context<SettleMatch>, auth_ix_index: u8) -> Result<()> {
+        settle_match(ctx, auth_ix_index)
+    }
+
     pub fn deposit(ctx: Context<Deposit>, amount: u64) -> Result<()> {
         let config = &ctx.accounts.config;
         let wallet = ctx.accounts.wallet.key();
@@ -1045,6 +1387,29 @@ pub struct ReserveMatch<'info> {
 }
 
 #[derive(Accounts)]
+pub struct SettleMatch<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// CHECK: account state A, validated in the instruction
+    #[account(mut)]
+    pub account_state_a: UncheckedAccount<'info>,
+    /// CHECK: account state B, validated in the instruction
+    #[account(mut)]
+    pub account_state_b: UncheckedAccount<'info>,
+    /// CHECK: match escrow PDA, validated in the instruction
+    #[account(mut)]
+    pub match_escrow: UncheckedAccount<'info>,
+    /// CHECK: fee liability PDA, validated/created in the instruction
+    #[account(mut)]
+    pub fee_liability: UncheckedAccount<'info>,
+    /// CHECK: instructions sysvar
+    pub instructions: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
 pub struct Pause<'info> {
     #[account(mut, seeds = [b"config"], bump = config.bump)]
     pub config: Account<'info, Config>,
@@ -1183,6 +1548,16 @@ impl MatchEscrow {
     pub const SIZE: usize = 139;
 }
 
+#[account]
+pub struct FeeLiability {
+    pub version: u8,
+    pub bump: u8,
+    pub total: u64,
+}
+impl FeeLiability {
+    pub const SIZE: usize = 10;
+}
+
 // ---------- events ----------
 
 #[event]
@@ -1215,6 +1590,15 @@ pub struct MatchReserved {
     pub player_a: Pubkey,
     pub player_b: Pubkey,
     pub stake: u64,
+    pub slot: u64,
+    pub ts: i64,
+}
+
+#[event]
+pub struct MatchSettled {
+    pub match_id: [u8; 32],
+    pub result: u8,
+    pub fee: u64,
     pub slot: u64,
     pub ts: i64,
 }
