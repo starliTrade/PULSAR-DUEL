@@ -494,7 +494,7 @@ pub mod pulsar_settlement {
         let mut st = match existing_state {
             Some(s) => s,
             None => AccountState {
-                version: 1,
+                version: 2,
                 bump: acc_bump,
                 wallet,
                 seq: 0,

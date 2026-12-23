@@ -2322,7 +2322,7 @@ describe("pulsar_settlement", () => {
       { label: "match_settlement", account: msPda, size: 221 },
       { label: "claim", account: paid.built.claim, size: 115 },
       { label: "account_state", account: paid.built.accountState, size: 290 },
-      { label: "config", account: config, size: 722 },
+      { label: "config", account: config, size: 378 },
     ];
     for (const c of checks) {
       const info = await conn.getAccountInfo(c.account);
@@ -2712,6 +2712,7 @@ describe("pulsar_settlement", () => {
   async function fundPlayer(player: Keypair, amount: number) {
     const ata = ataOf(player.publicKey);
     await send(await compileV0([createAtaIx(player.publicKey)]));
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: player.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ata, payer, amount);
     const ix = await depositIx(player.publicKey, ata, amount);
     const tx = await compileV0([ix], [player]);
@@ -2758,6 +2759,7 @@ describe("pulsar_settlement", () => {
     const U = Keypair.generate();
     const ata = ataOf(U.publicKey);
     await send(await compileV0([createAtaIx(U.publicKey)]));
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ata, payer, 5_000_000);
     const vaultBefore = await tokenBal(vault);
     const srcBefore = await tokenBal(ata);
@@ -2798,6 +2800,7 @@ describe("pulsar_settlement", () => {
     const U = Keypair.generate();
     const ata = ataOf(U.publicKey);
     await send(await compileV0([createAtaIx(U.publicKey)]));
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ata, payer, 10_000_000);
     const vaultBefore = await tokenBal(vault);
     for (let i = 0; i < 3; i++) {
@@ -2819,6 +2822,7 @@ describe("pulsar_settlement", () => {
     const U = Keypair.generate();
     const ata = ataOf(U.publicKey);
     await send(await compileV0([createAtaIx(U.publicKey)]));
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ata, payer, 1_000_000);
     const ix = await depositIx(U.publicKey, ata, 0);
     const tx = await compileV0([ix], [U]);
@@ -2837,6 +2841,7 @@ describe("pulsar_settlement", () => {
     const V = Keypair.generate();
     const ataU = ataOf(U.publicKey);
     await send(await compileV0([createAtaIx(U.publicKey)]));
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ataU, payer, 1_000_000);
     // pass source owned by U but claim wallet V
     const ix = await depositIx(V.publicKey, ataU, 500_000);
@@ -2873,6 +2878,7 @@ describe("pulsar_settlement", () => {
     const U = Keypair.generate();
     const ata = ataOf(U.publicKey);
     await send(await compileV0([createAtaIx(U.publicKey)]));
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ata, payer, 1_000_000);
     // build deposit with a wrong vault account by overriding? accountsPartial vault fixed; simulate by passing a different vault via manual? Use wrong vault key in accountsPartial not possible due PDA check. Instead test vault authority PDA mismatch via overriding vaultAuthority.
     const ix = await program.methods.deposit(new BN(500000)).accountsPartial({
@@ -2902,6 +2908,7 @@ describe("pulsar_settlement", () => {
     const U = Keypair.generate();
     const ata = ataOf(U.publicKey);
     await send(await compileV0([createAtaIx(U.publicKey)]));
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ata, payer, 1_000_000);
     const ix = await program.methods.deposit(new BN(500000)).accountsPartial({
       wallet: U.publicKey,
@@ -2928,6 +2935,7 @@ describe("pulsar_settlement", () => {
     const U = Keypair.generate();
     const ata = ataOf(U.publicKey);
     await send(await compileV0([createAtaIx(U.publicKey)]));
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ata, payer, 1_000_000);
     const ix = await program.methods.deposit(new BN(500000)).accountsPartial({
       wallet: U.publicKey,
@@ -2956,6 +2964,7 @@ describe("pulsar_settlement", () => {
     const U = Keypair.generate();
     const ata = ataOf(U.publicKey);
     await send(await compileV0([createAtaIx(U.publicKey)]));
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ata, payer, 1_000_000);
     // freeze source
     await send(await compileV0([createFreezeAccountInstruction(ata, mint, payer.publicKey)]));
@@ -2974,6 +2983,7 @@ describe("pulsar_settlement", () => {
     const U = Keypair.generate();
     const ata = ataOf(U.publicKey);
     await send(await compileV0([createAtaIx(U.publicKey)]));
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ata, payer, 100_000);
     const ix = await depositIx(U.publicKey, ata, 500_000);
     const tx = await compileV0([ix], [U]);
@@ -2989,6 +2999,7 @@ describe("pulsar_settlement", () => {
     const U = Keypair.generate();
     const ata = ataOf(U.publicKey);
     await send(await compileV0([createAtaIx(U.publicKey)]));
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ata, payer, 1_000_000);
     // pause using a signer authority
     const auth = signers[0];
@@ -3021,6 +3032,7 @@ describe("pulsar_settlement", () => {
     const U = Keypair.generate();
     const ata = ataOf(U.publicKey);
     await send(await compileV0([createAtaIx(U.publicKey)]));
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ata, payer, 1_000_000);
     const auth = signers[1];
     // ensure paused
@@ -3055,6 +3067,7 @@ describe("pulsar_settlement", () => {
     const U = Keypair.generate();
     const ata = ataOf(U.publicKey);
     await send(await compileV0([createAtaIx(U.publicKey)]));
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ata, payer, 1_000_000);
     const ix = await depositIx(U.publicKey, ata, 200_000);
     const tx = await compileV0([ix], [U]);
@@ -3073,6 +3086,7 @@ describe("pulsar_settlement", () => {
     const U = Keypair.generate();
     const ata = ataOf(U.publicKey);
     await send(await compileV0([createAtaIx(U.publicKey)]));
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ata, payer, 1_000_000);
     const beforeClaims = await conn.getAccountInfo(pdaClaim(0, Buffer.alloc(32, 0x99), U.publicKey));
     const ix = await depositIx(U.publicKey, ata, 100_000);
@@ -3090,6 +3104,8 @@ describe("pulsar_settlement", () => {
     const ataU = ataOf(U.publicKey);
     const ataV = ataOf(V.publicKey);
     await send(await compileV0([createAtaIx(U.publicKey), createAtaIx(V.publicKey)]));
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 }),
+                               SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: V.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ataU, payer, 1_000_000);
     await mintTo(conn, payer, mint, ataV, payer, 1_000_000);
     const vaultBefore = await tokenBal(vault);
