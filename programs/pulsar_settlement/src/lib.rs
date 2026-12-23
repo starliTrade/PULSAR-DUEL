@@ -724,11 +724,7 @@ pub mod pulsar_settlement {
         Ok(())
     }
 
-    // ---------- internal match settlement (credits AccountState directly) ----------
-    // Aliases for compatibility with callers/tests.
-    pub fn settle(ctx: Context<SettleMatch>, auth_ix_index: u8) -> Result<()> {
-        settle_match(ctx, auth_ix_index)
-    }
+    // ---------- canonical match settlement (credits AccountState directly) ----------
     pub fn settle_match(ctx: Context<SettleMatch>, auth_ix_index: u8) -> Result<()> {
         let now_ts = Clock::get()?.unix_timestamp;
         let now_slot = Clock::get()?.slot;
@@ -1046,25 +1042,6 @@ pub mod pulsar_settlement {
 
         Ok(())
     }
-    // aliases
-    pub fn finalize_match(ctx: Context<SettleMatch>, auth_ix_index: u8) -> Result<()> {
-        settle_match(ctx, auth_ix_index)
-    }
-    pub fn resolve_match(ctx: Context<SettleMatch>, auth_ix_index: u8) -> Result<()> {
-        settle_match(ctx, auth_ix_index)
-    }
-    pub fn match_settle(ctx: Context<SettleMatch>, auth_ix_index: u8) -> Result<()> {
-        settle_match(ctx, auth_ix_index)
-    }
-    pub fn complete_match(ctx: Context<SettleMatch>, auth_ix_index: u8) -> Result<()> {
-        settle_match(ctx, auth_ix_index)
-    }
-    pub fn refund_match(ctx: Context<SettleMatch>, auth_ix_index: u8) -> Result<()> {
-        settle_match(ctx, auth_ix_index)
-    }
-    pub fn refund(ctx: Context<SettleMatch>, auth_ix_index: u8) -> Result<()> {
-        settle_match(ctx, auth_ix_index)
-    }
 
     pub fn deposit(ctx: Context<Deposit>, amount: u64) -> Result<()> {
         let config = &ctx.accounts.config;
@@ -1288,6 +1265,42 @@ pub mod pulsar_settlement {
         config.exit_mode = enabled;
         Ok(())
     }
+
+    // TEST-ONLY helper: set one AccountState.reserved field so the
+    // insufficient-reserved settlement path can be exercised with an otherwise
+    // valid receipt and valid signer authorization. Requires two current
+    // threshold signers. Compiled only with the non-default `test-instructions`
+    // feature; absent from production builds.
+    #[cfg(feature = "test-instructions")]
+    pub fn set_account_reserved_test(
+        ctx: Context<SetAccountReservedTest>,
+        reserved: u64,
+    ) -> Result<()> {
+        require!(
+            ctx.accounts.config.signers.contains(&ctx.accounts.authority1.key())
+                && ctx.accounts.config.signers.contains(&ctx.accounts.authority2.key()),
+            ErrorCode::Unauthorized
+        );
+        require!(
+            ctx.accounts.authority1.key() != ctx.accounts.authority2.key(),
+            ErrorCode::BadSigners
+        );
+        require_keys_eq!(
+            *ctx.accounts.account_state.to_account_info().owner,
+            crate::ID,
+            ErrorCode::InvalidPda
+        );
+        let mut st = AccountState::try_deserialize(
+            &mut &ctx.accounts.account_state.to_account_info().data.borrow()[..],
+        )?;
+        require!(st.version == 2, ErrorCode::BadVersion);
+        let (pda, _) =
+            Pubkey::find_program_address(&[b"account", st.wallet.as_ref()], ctx.program_id);
+        require_keys_eq!(pda, ctx.accounts.account_state.key(), ErrorCode::InvalidPda);
+        st.reserved = reserved;
+        write_account(&ctx.accounts.account_state, AccountState::DISCRIMINATOR, &st)?;
+        Ok(())
+    }
 }
 
 // ---------- accounts ----------
@@ -1438,6 +1451,18 @@ pub struct SetExitModeTest<'info> {
     #[account(mut, seeds = [b"config"], bump = config.bump)]
     pub config: Account<'info, Config>,
     pub authority: Signer<'info>,
+}
+
+#[cfg(feature = "test-instructions")]
+#[derive(Accounts)]
+pub struct SetAccountReservedTest<'info> {
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    pub authority1: Signer<'info>,
+    pub authority2: Signer<'info>,
+    /// CHECK: account state PDA, validated in the instruction
+    #[account(mut)]
+    pub account_state: UncheckedAccount<'info>,
 }
 
 // ---------- state structs ----------

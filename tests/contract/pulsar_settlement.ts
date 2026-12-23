@@ -2805,6 +2805,22 @@ describe("pulsar_settlement", () => {
     return { tx, escrow, feeLiability, stA, stB };
   }
 
+  async function setAccountReserved(wallet: PublicKey, reserved: number) {
+    // Test-only instruction: present only in the test-instructions IDL build.
+    const methods = program.methods as any;
+    const ix = await methods
+      .setAccountReservedTest(new BN(reserved.toString()))
+      .accountsPartial({
+        config,
+        authority1: signers[0].publicKey,
+        authority2: signers[1].publicKey,
+        accountState: pdaAccountState(wallet),
+      })
+      .instruction();
+    const tx = await compileV0([ix], [signers[0], signers[1]]);
+    await send(tx);
+  }
+
   async function setExitMode(enabled: boolean) {
     const auth = signers[0];
     const methods = program.methods as any;
@@ -4046,11 +4062,72 @@ describe("pulsar_settlement", () => {
     await fundPlayer(A, 2_000_000);
     await fundPlayer(B, 2_000_000);
     const matchId = id(0xb4);
+    const stake = 1_000_000;
+    const { tx: rtx } = await reserveHelper(A, B, matchId, stake);
+    await send(rtx);
+
+    // Controlled test-only setup: lower A's actual AccountState.reserved below
+    // the match stake while the open MatchEscrow still records the full stake.
+    await setAccountReserved(A.publicKey, stake - 1);
+    const stA = await fetchAccountState(pdaAccountState(A.publicKey));
+    assert.equal(stA.reserved.toNumber(), stake - 1);
+
+    // Receipt fields, expiry, signer authorization and the signed previous
+    // state all match the chain. Only reserved sufficiency fails.
+    const receipt = winReceipt({ matchId, playerA: A, playerB: B });
+    const { tx, escrow, feeLiability } = await buildSettleTx(A, B, matchId, receipt);
+
+    const beforeA = await accountData(pdaAccountState(A.publicKey), "account_state_a");
+    const beforeB = await accountData(pdaAccountState(B.publicKey), "account_state_b");
+    const beforeEscrow = await accountData(escrow, "match_escrow");
+    const feeBefore = await conn.getAccountInfo(feeLiability);
+    const beforeFee = feeBefore ? Buffer.from(feeBefore.data) : null;
+
+    const raw = await sendRawAndWait(tx);
+    assert.isNotNull(raw.meta.meta!.err, "insufficient reserved settlement must fail");
+    const ce = decodeCustom(raw.meta.meta!.err);
+    assert.isNotNull(
+      ce,
+      `expected custom error StateBalanceUnderflow, got ${JSON.stringify(raw.meta.meta!.err)}`
+    );
+    assert.equal(ce!.name, "StateBalanceUnderflow");
+
+    assert.deepEqual(
+      await accountData(pdaAccountState(A.publicKey), "account_state_a"),
+      beforeA,
+      "AccountState A changed after failed settlement"
+    );
+    assert.deepEqual(
+      await accountData(pdaAccountState(B.publicKey), "account_state_b"),
+      beforeB,
+      "AccountState B changed after failed settlement"
+    );
+    assert.deepEqual(
+      await accountData(escrow, "match_escrow"),
+      beforeEscrow,
+      "MatchEscrow changed after failed settlement"
+    );
+    const feeAfter = await conn.getAccountInfo(feeLiability);
+    if (beforeFee) {
+      assert.isNotNull(feeAfter, "FeeLiability disappeared after failed settlement");
+      assert.deepEqual(
+        Buffer.from(feeAfter!.data),
+        beforeFee,
+        "FeeLiability changed after failed settlement"
+      );
+    } else {
+      assert.isNull(feeAfter, "FeeLiability created after failed settlement");
+    }
+  });
+
+  it("Settle: receipt expiry rejected", async () => {
+    const A = Keypair.generate();
+    const B = Keypair.generate();
+    await fundPlayer(A, 2_000_000);
+    await fundPlayer(B, 2_000_000);
+    const matchId = id(0xb8);
     const { tx: rtx } = await reserveHelper(A, B, matchId, 1_000_000);
     await send(rtx);
-    // manually tamper: not possible easily; instead use a huge stake receipt? stake fixed by escrow.
-    // Use wrong escrow? Just attempt settle after consuming reserved via another? Skip arithmetic.
-    // Instead test expired receipt.
     const receipt = winReceipt({ matchId, playerA: A, playerB: B, expiry: nowSec() - 1000 });
     const { tx } = await buildSettleTx(A, B, matchId, receipt);
     const val = await simulate(tx);

@@ -7,6 +7,14 @@ public real-money launch.
 
 Revision 1 (first contract extraction from Settlement Sections 6–8).
 
+Revision 2 (Phase 4D-3 reconciliation): documents the canonical
+`settle_match` direct-credit settlement instruction, the 2-of-3 Ed25519
+signer-attested settlement receipt, the `MatchEscrow` terminal transition,
+the `FeeLiability` PDA, and the winner/draw accounting. The earlier
+match-payout `withdraw` path (Claim and `MatchSettlement` PDAs) is retained
+only for regression coverage and is marked obsolete for canonical
+settlement. The accepted economic and security model is unchanged.
+
 This document refines `docs/SETTLEMENT-SPEC.md` Sections 6, 7 and 8. It adds
 no new game rule and no new product restriction. If this document conflicts
 with the Settlement Specification, the conflict is a defect. Policy comes
@@ -106,7 +114,7 @@ There are two authorization forms:
    instruction of the same transaction. The program reads that instruction
    from the Instructions sysvar. The payer can be any account. This lets a
    player or a relayer submit a signed payout without a signer service online.
-   Used by `anchor_epoch`, `credit`, and `withdraw`.
+   Used by `anchor_epoch`, `credit`, `withdraw`, and `settle_match`.
 2. **Transaction signer account.** The account is a signer on the Solana
    transaction. Used by wallet instructions, guardian, legal reviewer, admin,
    and single-signer freeze/release instructions.
@@ -124,8 +132,10 @@ For detached authorization, the program checks:
 An invalid Ed25519 signature fails the precompile and the whole transaction.
 The program does not re-implement Ed25519 verification.
 
-The threshold signatures cover the receipt body **and** the state change (the
-withdraw transition, plus a credit prefix when present) in one message.
+The threshold signatures cover the receipt body **and** the state change in
+one message. For `withdraw` this is the withdraw transition (plus a credit
+prefix when present); for `settle_match` it is both players' previous
+`(seq, available, reserved)` values under prefix `pulsar-settle-v1`.
 Settlement 7.2 requires the same two signers for the receipt and the
 transition. One signature set over both avoids a second signature check and
 keeps the transaction inside Solana's size limit. A detached receipt-only
@@ -133,7 +143,8 @@ signature is an open variant; it is not assumed here.
 
 ### 2.5 Account versions
 
-Every program-owned account starts with `version: u8 = 1`. A record with a
+Every program-owned account has a `version: u8` field. Most accounts start at
+version 1; `AccountState` uses version 2 (Section 4.4). A record with a
 different version is rejected. Account layout changes need a new version and
 an upgrade.
 
@@ -147,8 +158,10 @@ program
 ├── epoch_head        sole pointer to the latest epoch record
 ├── epoch(n)          append-only epoch record
 ├── account(wallet)   one spent state per wallet
-├── claim(kind,id,p)  one consumed claim per payable item
-├── match_settlement  one immutable settlement record per match
+├── claim(kind,id,p)  one consumed claim per payable item (withdraw, exit; not settle_match)
+├── match_escrow      open match reservation; terminal after settle_match
+├── fee_liability     cumulative platform fee liability
+├── match_settlement  legacy withdraw match-payout record (obsolete for settlement)
 ├── freeze_evidence   one used evidence hash per wallet
 └── dispute           open/closed dispute marker for freeze renewal
 ```
@@ -160,9 +173,11 @@ program
 | Vault | `["vault"]` | SPL Token program | `initialize` | Never |
 | Epoch head | `["epoch_head"]` | Program | `initialize` | Never |
 | Epoch `n` | `["epoch", u64_le(n)]` | Program | `anchor_epoch` | Never |
-| Account state `w` | `["account", w]` | Program | `credit`, `withdraw` with credit prefix, `exit`, `freeze` | Never |
+| Account state `w` | `["account", w]` | Program | `deposit`, `credit`, `withdraw` with credit prefix, `exit`, `freeze` | Never |
 | Claim | `["claim", kind_u8, id, payee]` | Program | `withdraw`, `exit` | Never |
-| Match settlement | `["match_settlement", match_id]` | Program | `withdraw` (first match payout) | Never |
+| Match escrow | `["match_escrow", match_id]` | Program | `reserve_match` | Never (status becomes 1) |
+| Fee liability | `["fee_liability"]` | Program | `settle_match` (lazy) | Never |
+| Match settlement (legacy) | `["match_settlement", match_id]` | Program | legacy `withdraw` match payout only | Never |
 | Freeze evidence | `["freeze_evidence", w, evidence_hash]` | Program | `freeze` | Never |
 | Dispute | `["dispute", w, dispute_id]` | Program | `open_dispute` | Never (status becomes closed) |
 
@@ -172,6 +187,10 @@ unified kind enum used by the Claim PDA seed, the receipt `kind` field, the
 numbering is used.
 `id`: `match_id` for match payouts, random 32-byte withdrawal ID for
 withdrawals, leaf hash for exits.
+
+`settle_match` creates no Claim and no `match_settlement` PDA. Its receipt
+`kind` is `0`; the settlement identity is bound by `MatchEscrow` and its
+replay guard is the `MatchEscrow.status` transition from 0 to 1.
 
 `w` and `payee` are raw 32-byte wallet keys. For an exit claim, `payee == w`.
 
@@ -253,20 +272,21 @@ One PDA per epoch. Never changed after creation.
 
 ### 4.4 Account state
 
-One PDA per wallet. It is the shared spent state for normal payouts and exit.
-An absent account is treated as `(seq = 0, balance = 0)` for credits and exit.
-`withdraw` requires the account to exist. The ledger must never produce a leaf
-with balance > 0 and `seq = 0`: a credit that raises a balance has `new_seq >
-0`. Without this rule an absent account would fail the equal-seq branch of
-exit.
+One PDA per wallet (`["account", wallet]`). It is the shared state for
+deposits, match reservations, settlement, normal payments and exit. An absent
+account is treated as `(seq = 0, available = 0, reserved = 0)` for `deposit`
+and `credit`. `reserve_match` and `settle_match` require both accounts to
+exist. The ledger must never produce a leaf with total liability > 0 and
+`seq = 0`: any transition that raises a liability has `new_seq > 0`.
 
 | Field | Type | Notes |
 |---|---|---|
-| `version` | u8 | 1 |
+| `version` | u8 | 2 |
 | `bump` | u8 | |
 | `wallet` | Pubkey | Must equal PDA seed |
 | `seq` | u64 | Ledger sequence number shared with leaves |
-| `balance` | u64 | Current on-chain balance |
+| `available` | u64 | Unreserved balance; spendable, withdrawable and credited by settlement payouts |
+| `reserved` | u64 | Funds locked in open match escrow; unavailable until settlement |
 | `freeze_kind` | u8 | 0 none, 1 risk R1–R4, 2 legal R5 |
 | `reason_code` | u8 | 1–5 when frozen, else 0 |
 | `frozen_by` | Pubkey | Applicant of the active freeze |
@@ -296,10 +316,22 @@ A freeze is active when:
 An expired hold does not block payouts even if its fields are still present.
 A later freeze overwrites the fields.
 
+Total player liability for a wallet is `available + reserved`. `deposit`
+increases `available` and `seq`. `reserve_match` moves `stake` from
+`available` to `reserved` for both players and increments `seq` for both.
+`settle_match` decreases `reserved` by `stake` for both players, credits the
+winner or draw refund to `available`, and increments `seq` for both (Section
+7.6.1). No other instruction changes `reserved`. Account data is 290 bytes
+including the 8-byte discriminator (`AccountState::SIZE = 282`).
+
 ### 4.5 Claim
 
 One PDA per `(kind, id, payee)`. Its existence means "used". It is created
 before the token transfer and is never closed.
+
+`settle_match` does not create a Claim PDA. Claims remain for balance
+withdrawals (`kind = 1`), exits, and the legacy `withdraw` match-payout path
+retained for regression only.
 
 | Field | Type | Notes |
 |---|---|---|
@@ -314,7 +346,16 @@ before the token transfer and is never closed.
 | `source_epoch` | u64 | Latest epoch for exit; 0 for other kinds |
 | `slot` | u64 | Slot of creation |
 
-### 4.5.1 Match settlement
+### 4.5.1 Match settlement (legacy `withdraw` path — obsolete for canonical settlement)
+
+> **OBSOLETE for canonical settlement (Phase 4D-3).** The canonical
+> settlement path is `settle_match` (Section 7.6.1). It credits both
+> `AccountState` accounts directly and uses `MatchEscrow` (Section 4.5.2)
+> and `FeeLiability` (Section 4.5.3). It creates no Claim and no
+> `MatchSettlement` PDA. The record described below exists only in the
+> legacy `withdraw` match-payout branch retained for regression coverage.
+> It is not used by `settle_match` and must not be treated as the
+> settlement record for new matches.
 
 One PDA per `match_id`. It is the single, immutable settlement record for one
 match. It is created by the first valid match-payout `withdraw` for that
@@ -389,6 +430,59 @@ per-user cap.
 The record depends on no receipt timing. It depends only on the economic
 identity of the match.
 
+### 4.5.2 Match escrow (canonical settlement)
+
+One PDA per `match_id`, seeds `["match_escrow", match_id]`. It is created by
+`reserve_match` when both players lock their stakes and is never closed. It
+is the canonical match identity and replay guard for `settle_match`.
+
+| Field | Type | Notes |
+|---|---|---|
+| `version` | u8 | 1 |
+| `bump` | u8 | Match escrow PDA bump |
+| `match_id` | [32] | Must equal PDA seed; non-zero |
+| `player_a` | Pubkey | Non-zero |
+| `player_b` | Pubkey | Non-zero and distinct from `player_a` |
+| `stake` | u64 | Per-player stake; `> 0` |
+| `status` | u8 | 0 open, 1 terminal (settled) |
+| `reserved_a` | u64 | Stake held for player A while open; 0 after settlement |
+| `reserved_b` | u64 | Stake held for player B while open; 0 after settlement |
+| `created_at` | i64 | Unix seconds of `reserve_match` |
+| `closed_at` | i64 | 0 while open; Unix seconds of `settle_match` when terminal |
+
+Record size is 139 bytes of data, 147 bytes including the 8-byte Anchor
+discriminator. `reserve_match` requires both `AccountState` accounts to
+exist, checks neither is frozen, checks `available >= stake` for both, then
+moves `stake` from `available` to `reserved` on both accounts (checked
+arithmetic, `seq += 1` each) and creates the escrow with `status = 0`,
+`reserved_a = reserved_b = stake`, `created_at = now_ts`, `closed_at = 0`.
+
+`settle_match` requires `status == 0` and receipt identity equal to
+`match_id`, `player_a`, `player_b` and `stake`. It then sets `status = 1`,
+`reserved_a = 0`, `reserved_b = 0`, and `closed_at = now_ts` in the same
+atomic instruction. A terminal escrow is never reopened: any second
+`settle_match` for the same match fails with `MatchStateInvalid` (E72), even
+with a reissued receipt. The escrow is never closed; rent stays locked.
+
+### 4.5.3 Fee liability (canonical settlement)
+
+One PDA, seeds `["fee_liability"]`, created lazily by the first
+`settle_match`. It records the cumulative platform fee liability that stays
+in the vault.
+
+| Field | Type | Notes |
+|---|---|---|
+| `version` | u8 | 1 |
+| `bump` | u8 | Fee liability PDA bump |
+| `total` | u64 | Cumulative platform fee liability in micro-USDC |
+
+Record size is 10 bytes of data, 18 bytes including the 8-byte Anchor
+discriminator. On settlement, `total = total + receipt.fee` with checked
+arithmetic. A winner settlement adds the match fee (`0.04S` for a 2S pool at
+the 2% fee rate); a draw adds 0. The program makes no token transfer from
+this account: the fee stays in the vault as an accounted liability. No
+fee-sweep instruction exists in v1 (Section 8).
+
 ### 4.6 Freeze evidence
 
 One PDA per `(wallet, evidence_hash)`. It makes an evidence hash single-use
@@ -458,7 +552,7 @@ tree version. This is a transaction-size bound, not a user limit.
 | Role | Power | Limits |
 |---|---|---|
 | Player wallet | `deposit`; `exit`; open/close own dispute; sign a `withdrawal`-kind payout transaction | Cannot move another wallet's funds |
-| Threshold signers (2 of 3) | `anchor_epoch`, `credit`, `withdraw` | Must use two keys from one active set |
+| Threshold signers (2 of 3) | `anchor_epoch`, `credit`, `withdraw`, `settle_match` | Must use two keys from one active set |
 | One signer | First R1–R4 freeze; release R1–R4; apply R5; one of two signers for R1–R4 renewal and R5 document lift | Cannot move funds; cannot lift R5 alone |
 | Guardian | `pause`; open exit mode early; apply R5 | Cannot unpause; cannot close exit mode; cannot move funds |
 | Legal reviewer | Sign an R5 lift document | Key is outside signer set, admin set and guardian |
@@ -481,13 +575,16 @@ every rotation.
 
 ### 5.3 Permissionless submission
 
-`anchor_epoch`, `credit` and `withdraw` carry detached signatures. The fee
-payer may be the player, the service or any relayer. No signer key is needed
-at submission time. For `withdraw` with `kind = withdrawal`, the wallet must
-also sign the transaction, so a third party cannot force a balance withdrawal.
-A `match_payout` withdrawal does not need the wallet's transaction signature;
-the receipt payee is fixed and the funds go only to that wallet's USDC
-associated token account.
+`anchor_epoch`, `credit`, `withdraw` and `settle_match` carry detached
+signatures. The fee payer may be the player, the service or any relayer. No
+signer key is needed at submission time. For `withdraw` with
+`kind = withdrawal`, the wallet must also sign the transaction, so a third
+party cannot force a balance withdrawal. A `match_payout` withdrawal does not
+need the wallet's transaction signature; the receipt payee is fixed and the
+funds go only to that wallet's USDC associated token account.
+`settle_match` needs no wallet transaction signature: it credits only the two
+`AccountState` PDAs bound to the receipt players and moves no USDC out of the
+vault.
 
 `exit` needs no receipt and no threshold signer. The wallet signs its own
 transaction. `open_exit_mode` mode 0 (timeout) needs no role.
@@ -561,8 +658,8 @@ check and the operating stop rule remain necessary.
 - Do not catch a CPI error. A failed CPI aborts the instruction.
 - Do not close accounts.
 
-Detached authorization instructions (`anchor_epoch`, `credit`, `withdraw`)
-take only one byte of instruction data: `auth_ix_index`, the index of the
+Detached authorization instructions (`anchor_epoch`, `credit`, `withdraw`,
+`settle_match`) take only one byte of instruction data: `auth_ix_index`, the index of the
 Ed25519 precompile instruction in the same transaction. The signed message is
 read from that precompile instruction through the Instructions sysvar. The
 message is not duplicated in the program instruction data. This keeps
@@ -708,6 +805,13 @@ Errors: E69, E05, E17, E18, E19, E22, E02, E67, E66.
 
 ### 7.6 `withdraw`
 
+> **Legacy note (Phase 4D-3).** This section remains normative for balance
+> withdrawals (`kind = 1`). The `kind = 0` match-payout branch, the staged
+> per-payee `Claim` PDA and the `match_settlement` PDA it writes are retained
+> only as the legacy path for regression coverage. Canonical match settlement
+> is the single-instruction `settle_match` path in Section 7.6.1, which
+> credits both players directly and creates no Claim or MatchSettlement PDA.
+
 Pays one payable item from a receipt and applies the matching state
 transition. A receipt may list one or two payouts. Each call pays the payout
 whose payee is the wallet account.
@@ -852,6 +956,137 @@ it.
 Errors: E69, E05, E16, E23, E24, E25, E26, E27, E28, E29, E17, E18,
 E19, E20, E21, E22, E30, E31, E45, E46 (only without credit prefix), E09, E10,
 E11, E12, E66, E02, E67.
+
+### 7.6.1 `settle_match` (canonical match settlement)
+
+Single canonical settlement instruction for one match. One instruction
+settles the whole match atomically for both players. There is no per-player
+claim, no staged payout and no token transfer.
+
+Accounts: payer signer, config, `account_state_a` mutable,
+`account_state_b` mutable, `match_escrow` mutable, `fee_liability` mutable
+(lazily created), Instructions sysvar, system program.
+
+Data: `auth_ix_index u8`.
+
+Signed message (detached 2-of-3 Ed25519 authorization):
+
+```
+"pulsar-settle-v1" (prefix, 17 bytes)
+program_id [32]
+domain [32]
+receipt_len u16
+receipt_body [receipt_len]
+a_prev_seq u64
+a_prev_available u64
+a_prev_reserved u64
+b_prev_seq u64
+b_prev_available u64
+b_prev_reserved u64
+```
+
+All integers are little-endian. The message has no trailing bytes. The
+receipt body is the canonical receipt of Section 7.6 with `kind = 0` (match
+receipt). Reason values are `1 = winner_payout` and `2 = draw_refund`.
+
+Checks:
+
+- **authorization:** the referenced Ed25519 precompile instruction is earlier
+  than the current instruction; it contains exactly two signatures over the
+  same message with distinct public keys; both keys belong to one active
+  signer set (current set, or previous set while
+  `now_ts < previous_valid_until_ts`; mixed sets fail); the prefix, program ID
+  and `config.domain` match.
+- **receipt:** `receipt_version == 1`; `mint == config.mint`;
+  `now_ts <= expiry + RECEIPT_CLOCK_TOLERANCE_SECS`; `kind == 0`; `result` is
+  0, 1 or 2; players are non-zero and distinct; `ruleset_hash`,
+  `transcript_hash` and `id` are non-zero. Win: exactly one payout, reason 1,
+  payee is the winner. Draw: exactly two payouts, `player_a` first and
+  `player_b` second, reason 2, distinct payees. Every payout amount is `> 0`
+  and `<= MAX_MATCH_PAYOUT`.
+- **MatchEscrow:** PDA `["match_escrow", match_id]`; account exists, is
+  owned by the program, `version == 1`, and `match_id`, `player_a`,
+  `player_b`, `stake` equal the receipt; `status == 0`. A non-open escrow
+  fails `MatchStateInvalid` (E72).
+- **FeeLiability:** PDA `["fee_liability"]`; if absent, create it lazily with
+  `version = 1`, `bump`, `total = 0`; if present, check program owner and
+  `version == 1`. New total is `total + receipt.fee` with checked arithmetic.
+- **AccountState A and B:** PDAs derived from the receipt players; both
+  accounts must exist, be owned by the program, have `version == 2`, and have
+  `wallet` equal to the player; neither account may have an active freeze. The
+  signed previous `(seq, available, reserved)` values must equal the stored
+  values for both players (`StatePrevMismatch`, E17).
+- **reserved sufficiency:** `reserved >= stake` for both players
+  (`StateBalanceUnderflow`, E21). This check uses each player's actual
+  `AccountState.reserved`, not `MatchEscrow.reserved_a`/`reserved_b`.
+- **arithmetic:** every addition and subtraction is checked
+  (`MathOverflow`, E22).
+
+Effects (single atomic instruction, no token CPI):
+
+1. Both AccountStates: `seq += 1` and `reserved -= stake`.
+2. **Winner settlement** (`result = 0` player A wins, `result = 1` player B
+   wins): the winner's `available += receipt.payouts[0].amount`; the loser's
+   `available` is unchanged. Accepted economics for a pool `2S` (stake `S`
+   each, 2% fee): winner payout `1.96S`, fee `0.04S`. The winner receives
+   `1.96S` directly in `available`, the loser's reserved `S` is consumed, and
+   `FeeLiability.total += 0.04S`. Player liabilities change by
+   `-2S + 1.96S = -0.04S`; fee liability changes by `+0.04S`; total
+   liabilities are conserved and the vault balance is unchanged.
+3. **Draw** (`result = 2`): both players' `available += receipt.payout`.
+   Accepted economics: `S` refunded to each player's `available`, `reserved
+   -= S` for each, fee 0. Player liabilities are unchanged (`reserved -S`,
+   `available +S` each); `FeeLiability.total += receipt.fee` adds 0 for the
+   accepted draw formula; total liabilities are conserved and the vault
+   balance is unchanged.
+4. `MatchEscrow`: `status = 1`, `reserved_a = 0`, `reserved_b = 0`,
+   `closed_at = now_ts`.
+5. `FeeLiability` is written with the new total.
+6. Emit `MatchSettled { match_id, result, fee, slot, ts }` after all writes.
+
+Atomicity and replay protection:
+
+- All checks and writes run in one instruction. If any check fails
+  (insufficient reserved balance, active freeze, invalid PDA, missing account,
+  stale prev state, wrong receipt identity, expired receipt, overflow), the
+  whole transaction reverts. Both AccountStates, `MatchEscrow`, `FeeLiability`
+  and any lazy `FeeLiability` creation or rent change remain unchanged. There
+  is no partial settlement and no half-paid draw.
+- The replay guard is the `MatchEscrow` terminal transition: `status 0 -> 1`
+  is written in the same instruction. A second `settle_match` for the same
+  match fails `MatchStateInvalid` (E72), even if the signers reissue the
+  receipt with a new nonce, expiry, issued_at or epoch.
+- The signed message binds the receipt and both players' previous state.
+  Once a state changes, replaying an old message fails `StatePrevMismatch`
+  (E17). Receipt expiry also fails `ExpiredReceipt` (E26).
+- Concurrent settlement transactions for the same match are serialized on the
+  `MatchEscrow` and `AccountState` PDAs. At most one succeeds; the other fails
+  E72 or a prev-state check. No double settlement is possible.
+- Receipt identity must match `MatchEscrow` (match_id, players, stake); a
+  mismatch fails `InvalidPda` or `MatchSettlementMismatch` (E70).
+
+Signer-attestation boundary: the contract validates receipt structure,
+receipt-to-escrow identity, account state and signer authorization only. It
+does not parse the gameplay transcript or recompute the economic formula. It
+does not check that `result` matches gameplay, that `fee` equals 2% of the
+pool, that the win payout equals `1.96S`, or that a draw refund equals `S`;
+besides `stake` matching `MatchEscrow` and the amount bounds above, those
+values are attested by the two independent threshold signers and checked by
+the public verifier from published data. A compromised 2-of-3 signer set can
+sign a structurally valid but economically wrong or false receipt; on-chain
+checks cannot detect it. This boundary is explicit and unchanged.
+
+Pause and exit mode do not block `settle_match`.
+
+Errors: E69/E05 (`BadAuthIndex`, `BadAuthProgram`, `BadSigCount`,
+`BadSigners`, `SignerNotActive`, `BadMessage`, `BadDomain`, `BadAuthData`),
+E23–E29 receipt checks (`BadReceiptVersion`, `BadMint`, `ExpiredReceipt`,
+`BadKind`, `BadResult`, `BadPlayers`, `BadRuleset`, `BadTranscript`, `BadId`,
+`BadPayoutCount`, `BadPayee`, `BadReason`, `DuplicatePayee`,
+`AmountTooHigh`), E72 (`MatchStateInvalid`), E70
+(`MatchSettlementMismatch`), E03 (`InvalidPda`), E46 (`AccountMissing`), E01
+(`BadVersion`), E67 (`WalletMismatch`), E45 (`Frozen`), E17
+(`StatePrevMismatch`), E21 (`StateBalanceUnderflow`), E22 (`MathOverflow`).
 
 ### 7.7 `exit`
 
@@ -1166,11 +1401,12 @@ exit-mode flag. No action type exists for those.
 - USDC issuer freeze or blacklist is outside program control. A frozen vault
   or destination makes transfers fail with E66. This is a business halt and a
   legal/ops incident.
-- The program has no fee-sweep instruction. Fees stay in the vault. Settlement
-  5.2 step 7 and 8.3 allow a multisig sweep; the accepted epoch record and
-  state do not contain a safe bound for it. Enabling a sweep needs a committed
-  fee field and a separate accounting audit. This is an open gap, not a silent
-  omission.
+- `settle_match` moves no USDC. Match fees stay in the vault and accrue as an
+  on-chain platform liability in the `FeeLiability` PDA (Section 4.5.3). The
+  program still has no fee-sweep instruction. Settlement 5.2 step 7 and 8.3
+  allow a multisig sweep; a safe sweep must consume the committed
+  `FeeLiability` total and needs a separate accounting audit. This is an open
+  gap, not a silent omission.
 - Direct USDC transfers to the vault are possible at the token level. They
   emit no program event and create no liability or claim. They are surplus
   and are not recoverable through this program in v1.
@@ -1180,10 +1416,31 @@ exit-mode flag. No action type exists for those.
 Solana executes a transaction atomically. If any instruction or CPI fails,
 all account writes, account creations, token transfers and program events in
 that transaction revert. The program relies on this and also uses
-checks-effects-interactions:
+checks-effects-interactions.
 
-1. check signatures, roles, state, freeze, claim, receipt and, for match
-   payouts, `match_settlement`;
+`settle_match` (canonical settlement) has no CPI and no token transfer:
+
+1. check detached Ed25519 authorization, receipt structure and expiry;
+2. verify the `MatchEscrow` PDA, identity and `status == 0`;
+3. verify or lazily create the `FeeLiability` PDA and its version;
+4. verify both `AccountState` PDAs, ownership, version, wallet, freeze state,
+   signed previous state and `reserved >= stake`;
+5. compute all new values with checked arithmetic;
+6. write both `AccountState` accounts, `FeeLiability` and `MatchEscrow`
+   (terminal), then emit `MatchSettled`.
+
+If any step fails, no write or lazy account creation remains. A failed
+settlement leaves both `AccountState` accounts, `MatchEscrow`, `FeeLiability`,
+vault balance and rent unchanged. There is no "half-settled" match and no
+per-player partial settlement. `MatchEscrow.status` moves from 0 to 1 in the
+same instruction, so a replay fails E72. Two transactions that settle the
+same match are serialized on the `MatchEscrow` and `AccountState` PDAs; at
+most one succeeds.
+
+`withdraw` (balance withdrawal and the legacy match-payout path) uses:
+
+1. check signatures, roles, state, freeze, claim, receipt and, for legacy
+   match payouts, `match_settlement`;
 2. create or verify `match_settlement`, create claim and write state;
 3. call the token transfer;
 4. emit the event.
@@ -1231,12 +1488,15 @@ instruction. "Paid(w)" and "C(w)" are as defined in Settlement 8.6.
 | I13 | Pause blocks `deposit` only. It never blocks `credit`, `withdraw`, `exit`, anchor, freeze, release or admin. |
 | I14 | Exit mode is one-way. No instruction clears it. |
 | I15 | No admin instruction sets an epoch, root, account state, claim or freeze. |
-| I16 | For a given `match_id`, at most one `match_settlement` record exists, and every match payout for that `match_id` references it with identical identity fields. The record is never closed or mutated in its identity. |
-| I17 | A win match pays exactly one beneficiary; a draw match pays exactly two distinct beneficiaries (one per player). No beneficiary is paid twice for the same `match_id`. |
+| I16 | For a given `match_id`, `settle_match` succeeds at most once. `MatchEscrow` moves from `status = 0` to `status = 1` with `reserved_a = reserved_b = 0` and `closed_at` set in the same atomic instruction. A second settlement fails E72. The escrow identity (players, stake) equals the receipt and the escrow is never reopened or closed. The legacy `match_settlement` record (Section 4.5.1) applies only to the legacy `withdraw` match-payout path. |
+| I17 | A win settlement credits only the winner and a draw settlement credits both players exactly once each; there is no per-player staged payout. The legacy claim rule (I5) applies only to `withdraw` and `exit`; `settle_match` creates no Claim PDA. |
+| I18 | Settlement conserves total liabilities. Before settlement both players' `reserved` hold `2S` and the fee liability is unchanged. Winner: both `reserved -= S`, winner `available += 1.96S`, `FeeLiability.total += 0.04S`; player liability `-0.04S`, fee liability `+0.04S`. Draw: both `reserved -= S`, both `available += S`, `FeeLiability.total += 0`; player liability 0, fee liability 0. In both cases `sum(available + reserved) + FeeLiability.total` is unchanged and the vault balance is unchanged. |
+| I19 | `FeeLiability.total` increases only by `receipt.fee` through `settle_match` with checked arithmetic. It is never decreased in v1 because no fee-sweep instruction exists. |
 
 I2 covers the vault token flow. I8 is the per-account payment invariant. It is
 checked by a state-machine test that instruments total paid per wallet; the
-program does not store a separate `Paid` counter.
+program does not store a separate `Paid` counter. For canonical settlement,
+`available + reserved` is the player's total on-chain liability.
 
 Solvency (`total_liabilities <= vault balance`) is not an on-chain invariant
 of this program. It is checked from public data at each anchor under
@@ -1319,7 +1579,18 @@ The program maps the names below in order to custom error values starting at
 | E67 | ACCOUNT_WALLET_MISMATCH | Account state wallet field is not the passed wallet |
 | E68 | INVALID_ACTION_TYPE | Unknown admin action type |
 | E69 | ED25519_AUTH_INVALID | Missing/earlier Ed25519 instruction, wrong signature count, invalid message layout, domain/program mismatch, or signature keys not from one active set |
-| E70 | MATCH_SETTLEMENT_MISMATCH | A match payout's `match_settlement` record exists and an identity field (players, stake, result, fee, ruleset hash, transcript hash or payouts hash) differs from the receipt, or the beneficiary's `paid_bitmap` bit is already set |
+| E70 | MATCH_SETTLEMENT_MISMATCH | (Legacy `withdraw` match payout) the `match_settlement` record exists and an identity field differs from the receipt, or the beneficiary's `paid_bitmap` bit is already set. In `settle_match`, receipt identity (match_id, players, stake) differs from `MatchEscrow` |
+| E72 | MATCH_STATE_INVALID | `settle_match` on a terminal `MatchEscrow` (`status != 0`), or `reserve_match` on an existing escrow |
+| E73 | EXIT_MODE_ACTIVE | `reserve_match` while exit mode is active |
+
+Implementation error identifiers in the Anchor program for the settlement
+path (tests assert these exact names): `ExpiredReceipt` (E26),
+`StatePrevMismatch` (E17), `StateBalanceUnderflow` (E21),
+`MatchStateInvalid` (E72), `MatchSettlementMismatch` (E70), `InvalidPda`
+(E03), `AccountMissing` (E46), `Frozen` (E45), `WalletMismatch` (E67),
+`BadVersion` (E01), `MathOverflow` (E22), and the E69/E05 authorization
+errors `BadAuthIndex`, `BadAuthProgram`, `BadSigCount`, `BadSigners`,
+`SignerNotActive`, `BadMessage`, `BadDomain`, `BadAuthData`.
 
 ## 12. Admin, upgrade and abuse limits
 
@@ -1393,42 +1664,46 @@ Setup: latest root leaf `(s, b)`, state `(s, b)`.
    `seq = s+1` and old balance `b-W` fails E40 against state balance 0; an
    older leaf with state balance 0 fails E41.
 
-### T3. Duplicate claim and match settlement identity
+### T3. Canonical settlement, duplicate settlement and reserved balance
 
-Setup: win receipt ID `M`, payee `A`, amount `1.96 USDC`.
+Setup: both players funded with at least stake `S`; `reserve_match` for match
+`M` with stake `S`; win receipt for `M`, winner `A`, accepted economics
+`1.96S` payout and `0.04S` fee; valid 2-of-3 Ed25519 detached authorization
+with `pulsar-settle-v1`.
 
-1. First `withdraw` succeeds. Claim PDA `["claim", 0, M, A]` exists and
-   `match_settlement` `["match_settlement", M]` exists with `status = 1`,
-   `paid_bitmap = 1` (bit 0).
-2. Replay the same signed message. Expect E30. No transfer. No change to
-   `match_settlement`.
-3. A mutated payee, amount, nonce or transition invalidates the Ed25519
-   message. Expect E69 (or precompile failure).
-4. A second receipt signed by two signers with the same `match_id` but
-   changed `player_a`, `player_b`, `stake`, `result`, `fee`, `ruleset_hash`,
-   `transcript_hash` or `payouts` is rejected on load of the existing
-   `match_settlement`: identity mismatch. Expect E70. No transfer.
-5. Draw: receipt with payees `{A, B}`. A succeeds first: creates
-   `match_settlement` with `status = 0`, `paid_bitmap = 1` (bit 0). B
-   succeeds second: verifies identity, sets bit 1, `status = 1`. A third
-   call for A fails E30 and fails the `paid_bitmap` bit check.
-6. Draw with only one payout in the receipt (one payee) is rejected by E27
-   (receipt structure). Draw with both payouts to the same payee is rejected
-   by E27. A win receipt naming the loser as payee is rejected by E27.
-7. Reissue: an expired receipt is reissued with a new `nonce`, `expiry`,
-   `issued_at` and `epoch` but the same identity. Before payment, the
-   reissued receipt pays successfully and creates the claim. After payment,
-   the reissued receipt fails E30. `match_settlement` is unchanged by the
-   reissue. The record stores no timing fields.
-8. If two payouts to the same payee are placed in one receipt, the receipt is
-   rejected by E27. This is the structural guard for the draw case.
+1. First `settle_match` succeeds. AccountState A: `available += 1.96S`,
+   `reserved -= S`, `seq += 1`. AccountState B: `available` unchanged,
+   `reserved -= S`, `seq += 1`. `MatchEscrow` `status = 1`,
+   `reserved_a = reserved_b = 0`, `closed_at` set. `FeeLiability.total`
+   increases by `0.04S`. No Claim PDA and no `match_settlement` PDA exist.
+   Vault balance is unchanged. `MatchSettled` is emitted.
+2. Replay the same signed message, or submit a reissued receipt for `M` with a
+   new nonce/expiry/issued_at/epoch but the same identity. Expect
+   `MatchStateInvalid` (E72). Both AccountStates, `MatchEscrow` and
+   `FeeLiability` are unchanged. No transfer.
+3. Mutating a receipt field, a state transition value or a signer invalidates
+   the Ed25519 message. Expect E69 or a precompile failure. No state change.
+4. Receipt expiry: valid receipt and valid signatures with
+   `now_ts > expiry + tolerance` fail `ExpiredReceipt` (E26). AccountStates,
+   `MatchEscrow` and `FeeLiability` are unchanged.
+5. Insufficient reserved: make one player's actual `AccountState.reserved`
+   below `S` while the open MatchEscrow still records the stake, with all
+   receipt fields, expiry, prev-state transition values and signer
+   authorization valid. Expect `StateBalanceUnderflow` (E21). Both
+   AccountStates, `MatchEscrow` and `FeeLiability` are unchanged.
+6. Invalid signer fails with a signer-authorization error (E69/E05). Invalid
+   PDA fails `InvalidPda` (E03). Both leave state unchanged.
+7. Draw: both players' `available += S`, `reserved -= S`, `seq += 1`;
+   `FeeLiability.total` is unchanged; `MatchEscrow` becomes terminal; vault
+   unchanged. A second `settle_match` for the draw fails E72.
+8. Legacy regression coverage: the `withdraw` match-payout path (kind 0)
+   still creates the legacy `match_settlement` record and per-payee Claim PDA
+   and finishes with `paid_bitmap`/`status`. It is regression coverage only
+   and is not the canonical settlement path.
 
-Residual: for withdrawals (`kind = 1`), the ID is random and there is no
-match record; a second valid receipt with the same ID and a different payee
-still uses a different claim PDA. The ledger must issue one receipt per ID.
-For match payouts, the `match_settlement` record now binds the identity
-on-chain, so a changed-player or changed-payee second receipt is detectable.
-This is listed in Section 14.
+The explicit signer-attestation boundary applies: the contract checks receipt
+structure and signer authorization; the two threshold signers and the public
+verifier attest transcript correctness and economic formula compliance.
 
 ### T4. One account frozen while other accounts withdraw
 
@@ -1448,8 +1723,14 @@ Setup: accounts A and B, both with balances and latest leaves.
 
 ### T5. Failure after part of an operation
 
-Use a test token program or a frozen destination token account to make the
-CPI fail after checks.
+Canonical settlement has no token CPI. Force any settlement check to fail
+(for example insufficient reserved balance, frozen account, invalid PDA or
+stale prev state). The transaction fails and both AccountStates,
+`MatchEscrow`, `FeeLiability` (including a lazy creation) and vault balance
+are unchanged. No `MatchSettled` event is emitted.
+
+Legacy `withdraw`/`exit` token-failure rollback: use a test token program or a
+frozen destination token account to make the CPI fail after checks.
 
 1. `withdraw` passes claim creation and state write, then the token transfer
    fails.
@@ -1486,34 +1767,43 @@ R5 lift rules.
    fixed the sentence: one signer or guardian applies; two signers plus the
    legal reviewer lift.
 4. **Receipt signatures.** The signed message contains the receipt body and
-   the state change (withdraw transition, plus any credit prefix). This
-   satisfies the same two signers for both. A receipt-only detached signature
-   is an open variant.
+   the state change. For `withdraw` it binds the withdraw transition (plus
+   any credit prefix); for `settle_match` it binds both players' previous
+   `(seq, available, reserved)` values under prefix `pulsar-settle-v1`. This
+   satisfies the same two signers for both the receipt and the transition. A
+   receipt-only detached signature is an open variant.
 5. **Pause scope.** Settlement 8.6 listed `not paused` on `credit`, while 8.5
    says payouts of undisputed balances are not blocked by pause. Revision 3.2
    removes pause from `credit`. Pause blocks `deposit` only.
 6. **Fee sweep.** Settlement 5.2 step 7 and 8.3 describe a multisig fee sweep.
-   This v1 program has none. A safe sweep needs an on-chain committed fee
-   bound. This is a gap before mainnet revenue operations.
-7. **Receipt identity across one ID.** The claim tuple is `(kind, id, payee)`.
-   Two independently signed receipts with the same `(kind, id)` and different
-   payees use different claim PDAs. For match payouts, the `match_settlement`
-   record (Section 4.5.1) now binds the players, stake, result, fee,
-   ruleset, transcript and payout list on-chain, so a second receipt with
-   changed identity fields is rejected (E70). For withdrawals the ID is
-   random and there is no match record; a second valid receipt with the same
-   ID and a different payee still uses a different claim PDA. The ledger must
-   issue one receipt per ID. This is a signer/ledger fault for withdrawals,
-   not blocked by the claim PDA.
-8. **First result is not validated by the chain.** `match_settlement` blocks
-   a second, contradictory result for the same `match_id` (E70), but it does
-   not prove that the first result was correct. If two signers attest a wrong
-   result and that receipt lands first, it becomes the canonical identity of
-   the match; a later, correct result is rejected. This is an independent
-   signer/trust risk, not closed by the PDA. Mitigations are the published
-   checkpoints, dispute process, operator reserve and the independent
-   adjudicator (open item). It must not be read as "result correctness is
-   solved by match_settlement".
+   This v1 program has none. `FeeLiability` (Section 4.5.3) commits the
+   accrued platform fee total on-chain through `settle_match`, but no sweep
+   instruction consumes it. A safe sweep needs that committed total and a
+   separate accounting audit. This is a gap before mainnet revenue operations.
+7. **Receipt identity across one ID.** For canonical match settlement,
+   `MatchEscrow` binds `match_id`, `player_a`, `player_b` and `stake`
+   on-chain, and its terminal `status = 1` blocks any second `settle_match`
+   (E72). The legacy `withdraw` match-payout path still uses the per-payee
+   Claim tuple `(kind, id, payee)` and the legacy `match_settlement` record
+   (Section 4.5.1), which is obsolete for canonical settlement. For balance
+   withdrawals (`kind = 1`) the ID is random and there is no match record; a
+   second valid receipt with the same ID and a different payee still uses a
+   different claim PDA. The ledger must issue one receipt per ID.
+8. **First result is not validated by the chain.** `MatchEscrow` terminal
+   status blocks a second, contradictory settlement for the same `match_id`
+   (E72), but it does not prove that the first result was correct. The
+   contract checks receipt structure and signer authorization only; it does
+   not verify the transcript or recompute the fee/payout formula (Section
+   7.6.1 signer-attestation boundary). If two signers attest a wrong result
+   or a wrong economic amount and that receipt lands first, it becomes final
+   for the match. This is an independent signer/trust risk; mitigations are
+   the published checkpoints, dispute process, operator reserve and the
+   independent adjudicator (open item). It must not be read as "result
+   correctness is solved on-chain".
+9. **Legacy match-payout withdraw.** The `withdraw` instruction still
+   contains the `kind = 0` match-payout branch with Claim and
+   `match_settlement` PDAs, kept for regression coverage. It is not the
+   canonical settlement path and is not used by the new settlement flow.
 
 ### 14.2 Open design and implementation items
 
@@ -1521,7 +1811,8 @@ R5 lift rules.
    discriminators. Account fields, seeds and checks are normative; the
    discriminator encoding is not fixed here.
 2. Portable receipt-only Ed25519 signatures and delayed relayer submission.
-3. A committed fee field and a safe fee-sweep instruction.
+3. A safe fee-sweep instruction that consumes the committed `FeeLiability`
+   total.
 4. Independent adjudicator interface for disputes; v1 only lets the wallet
    close its own dispute marker.
 5. Upgrade multisig program, membership and timelock enforcement.
@@ -1544,9 +1835,10 @@ R5 lift rules.
 | 6.3 inclusion proof | 7.7 |
 | 6.5 solvency check | 6.3, 10 |
 | 6.6 data availability | 7.3, 8, 13 |
-| 7.1 receipt fields | 2.4, 7.6 |
-| 7.2 on-chain acceptance | 3, 4.5, 7.4, 7.6 |
-| 7.3 program checks | 4.8, 7.6 |
+| 5.1 amounts and fee | 4.8, 4.5.2, 4.5.3, 7.6.1 |
+| 7.1 receipt fields | 2.4, 7.6, 7.6.1 |
+| 7.2 on-chain acceptance | 3, 4.5, 4.5.2, 4.5.3, 7.4, 7.6, 7.6.1 |
+| 7.3 program checks | 4.8, 7.6, 7.6.1 |
 | 7.5 transcript / action logs | 6.2, 14 |
 | 7.6 signer independence | 5, 12 |
 | 8.1–8.3 freedom and vault | 3, 5, 6.1, 7.3, 7.6, 8 |
