@@ -40,7 +40,7 @@ jobs:
 
       - name: Install Solana/Agave CLI (pinned 4.4.2)
         run: |
-          sh -c "$(curl -sSfL https://release.anza.xyz/4.4.2/install)"
+          curl -sSfL https://release.anza.xyz/v4.4.2/install | sh
           echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
 
       - name: Install Anchor CLI (pinned 0.31.1)
