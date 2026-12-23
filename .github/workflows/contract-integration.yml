@@ -46,7 +46,7 @@ jobs:
       - name: Install Anchor CLI (pinned 0.31.1)
         run: |
           cargo install --git https://github.com/coral-xyz/anchor anchor-cli --tag v0.31.1 --locked
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
 
       - name: Verify toolchain versions
         run: |
