@@ -53,17 +53,22 @@ jobs:
 
       - name: Create test wallet
         run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
           mkdir -p "$HOME/.config/solana"
           solana-keygen new --no-bip39-passphrase --force --outfile "$HOME/.config/solana/id.json"
 
       - name: Build Anchor program (SBF)
-        run: anchor build
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          anchor build
 
       - name: TypeScript contract typecheck
         run: ./node_modules/.bin/tsc --noEmit -p tsconfig.contract.json
 
       - name: Run contract integration tests
-        run: anchor test --skip-build
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          anchor test --skip-build
 
       - name: Upload validator/program artifacts info
         if: always()
