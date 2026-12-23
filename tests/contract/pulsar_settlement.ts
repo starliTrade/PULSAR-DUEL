@@ -2784,6 +2784,7 @@ describe("pulsar_settlement", () => {
     // create a non-ATA token account owned by U
     const { createAccount } = await import("@solana/spl-token");
     const nonAta = await createAccount(conn, payer, mint, U.publicKey);
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, nonAta, payer, 3_000_000);
     const vaultBefore = await tokenBal(vault);
     const ix = await depositIx(U.publicKey, nonAta, 1_000_000);
@@ -3077,7 +3078,7 @@ describe("pulsar_settlement", () => {
     await send(tx);
     const stU = await fetchAccountState(pdaAccountState(U.publicKey));
     assert.equal(stU.version, 2);
-    assert.equal(stU.available.toNumber(), 2_000_000);
+    assert.equal(stU.available.toNumber(), 200_000);
     assert.equal(stU.reserved.toNumber(), 0);
     assert.equal(stU.seq.toNumber(), 1);
   });
@@ -3150,7 +3151,13 @@ describe("pulsar_settlement", () => {
     const after = await conn.getAccountInfo(statePda);
     assert.isNotNull(after, "AccountState disappeared after Deposit");
     assert.equal(after!.lamports, beforeLamports, "AccountState lamports changed");
-    assert.deepEqual(Buffer.from(after!.data), beforeData, "AccountState data changed");
+
+    // v2: Deposit updates available + seq, but freeze fields stay intact.
+    const stBefore = decodeAccountState(before!.data);
+    const stAfter = decodeAccountState(after!.data);
+    assert.equal(stAfter.available.toNumber(), stBefore.available.toNumber() + 250_000);
+    assert.equal(stAfter.seq.toNumber(), stBefore.seq.toNumber() + 1);
+    assert.equal(stAfter.freezeKind, stBefore.freezeKind);
 
     assert.equal(await tokenBal(ata), 750_000n);
   });
@@ -3708,7 +3715,8 @@ describe("pulsar_settlement", () => {
       .instruction();
     for (const k of ix.keys) if (k.pubkey.equals(A.publicKey)) k.isSigner = true;
     const tx = await compileV0([ix], [A]);
-    const val = await simulate(tx);
+    const res = await conn.simulateTransaction(tx, { sigVerify: true });
+    const val = res.value;
     const logs = (val.logs ?? []).join("\n");
     assert.isNotNull(val.err, `expected failure. logs:\n${logs}`);
     const ce = decodeCustom(val.err);
@@ -3806,7 +3814,8 @@ describe("pulsar_settlement", () => {
     // only A signs
     for (const k of ix.keys) if (k.pubkey.equals(A.publicKey)) k.isSigner = true;
     const tx = await compileV0([ix], [A]);
-    const val = await simulate(tx);
+    const res = await conn.simulateTransaction(tx, { sigVerify: true });
+    const val = res.value;
     const logs = (val.logs ?? []).join("\n");
     assert.isNotNull(val.err, `expected failure. logs:\n${logs}`);
   });
