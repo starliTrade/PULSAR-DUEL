@@ -1,0 +1,81 @@
+name: Contract Integration (AccountState v2)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "freebuff/a15535db1bcb9f90f34f30d5"
+
+jobs:
+  contract:
+    name: Anchor contract tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.cargo
+      RUSTUP_HOME: ${{ github.workspace }}/.rustup
+      SOLANA_PATH: ${{ github.workspace }}/.solana
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libssl-dev libudev-dev pkg-config zlib1g-dev \
+            llvm clang cmake make libprotobuf-dev protobuf-compiler \
+            libclang-dev build-essential
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+
+      - name: Install Solana/Agave CLI (pinned 4.4.2)
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/4.4.2/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+
+      - name: Install Anchor CLI (pinned 0.31.1)
+        run: |
+          cargo install --git https://github.com/coral-xyz/anchor anchor-cli --tag v0.31.1 --locked
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Verify toolchain versions
+        run: |
+          rustc --version
+          cargo --version
+          solana --version
+          anchor --version
+          node --version
+          npm --version
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Create test wallet
+        run: |
+          mkdir -p "$HOME/.config/solana"
+          solana-keygen new --no-bip39-passphrase --force --outfile "$HOME/.config/solana/id.json"
+
+      - name: Build Anchor program (SBF)
+        run: anchor build
+
+      - name: TypeScript contract typecheck
+        run: ./node_modules/.bin/tsc --noEmit -p tsconfig.contract.json
+
+      - name: Run contract integration tests
+        run: anchor test --skip-build
+
+      - name: Upload validator/program artifacts info
+        if: always()
+        run: |
+          ls -la target/deploy || true
+          sha256sum target/deploy/pulsar_settlement.so || true
