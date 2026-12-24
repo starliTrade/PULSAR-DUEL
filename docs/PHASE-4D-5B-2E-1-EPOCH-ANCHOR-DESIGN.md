@@ -26,6 +26,10 @@ Key locked facts carried forward from the authoritative specifications:
 
 Verdict: **ACCEPT WITH EXPLICIT LIMITATIONS** (see Section 15).
 
+Remediation (Phase 4D-5B-2E-1R): prefunded-PDA denial-of-service vulnerability
+addressed in Section 8.1; `lamports == 0` gate removed in favor of a prefund-safe
+creation routine; EpochHead `init` confirmed prefund-safe under Anchor 0.31.3.
+
 ## 2. Verified branch and starting HEAD
 
 - Repository: `starliTrade/PULSAR-DUEL`.
@@ -307,12 +311,16 @@ Performed in this order (fail-fast; any failure aborts the transaction):
    because head starts at 0 and first anchor is epoch 1; `epoch == 0` fails E32.
 6. `prev_epoch == epoch_head.epoch` (E33 on mismatch).
 7. `prev_root == epoch_head.liability_root` (E33 on mismatch).
-8. New epoch PDA:
+8. New epoch PDA (prefund-safe; see Section 8.1):
    - Derive expected: `Pubkey::find_program_address(&[b"epoch", &epoch.to_le_bytes()], &crate::ID)`.
    - `require_keys_eq!(new_epoch.key(), expected, InvalidPda)`.
-   - `require!(new_epoch.lamports() == 0, AlreadyInitialized)` (account must be empty/creatable).
-   - Owner must be the system program (or empty). If owner is the program, reject
-     (already initialized) -> `AlreadyInitialized`.
+   - Owner validation:
+       * owner == program  -> reject `AlreadyInitialized` (E13) (epoch already exists).
+       * owner != system program and owner != program -> reject `InvalidOwner` (E02) (unexpected owner).
+       * owner == system program -> continue; the account may be prefunded.
+   - Data validation: require data length == 0; otherwise reject `AlreadyInitialized` (E13) (non-empty data).
+   - No `lamports == 0` requirement. Prefunded lamports are handled by the prefund-safe creation routine (Section 8.1.2).
+   - Rent-exempt minimum is computed at runtime via `Rent::get().minimum_balance(8 + EpochRecord::SIZE)` (154 bytes). A prefunded balance below that minimum is topped up by the payer; a balance above it is retained.
 9. `leaf_count <= MAX_LEAVES (2^24)` (E36 on exceed).
 10. Empty-tree rule:
     - If `leaf_count == 0`: `liability_root == EMPTY_ROOT` and `total_liabilities == 0`.
@@ -326,14 +334,94 @@ Performed in this order (fail-fast; any failure aborts the transaction):
 No check of `total_liabilities <= vault balance` (not an on-chain invariant; public
 verifier obligation per Settlement 6.5 and Contract Spec 6.3).
 
+## 8.1 Prefunded PDA security remediation (Phase 4D-5B-2E-1R)
+
+### 8.1.1 Finding
+
+The original check `new_epoch.lamports() == 0` combined with the system program
+`create_account` instruction lets a third party permanently block an epoch: they
+transfer lamports to the publicly derivable future Epoch PDA before the legitimate
+anchor transaction. System `create_account` fails when the target already has
+lamports, and the original design had no recovery path. This is a security blocker.
+
+### 8.1.2 Safe creation strategy (prefund-safe routine)
+
+Replace the `lamports == 0` gate with a prefund-safe creation routine. Use it for
+EpochRecord creation; recommended for all PDAs created via `create_pda`. Steps, in order:
+
+1. PDA identity: re-derive the expected address with the canonical bump; `require_keys_eq!(target, expected, InvalidPda)`.
+2. Owner validation:
+   - owner == program -> reject `AlreadyInitialized` (E13) (account already belongs to this program).
+   - owner != system program and owner != program -> reject `InvalidOwner` (E02) (unexpected owner).
+   - owner == system program -> continue; the account may be prefunded.
+3. Data validation: require data length == 0; otherwise reject `AlreadyInitialized` (E13) (non-empty data). Externally funded system accounts always have data length 0; any non-zero length means the account is already allocated.
+4. Rent calculation: `required = Rent::get()?.minimum_balance(space)` with `space = 8 + EpochRecord::SIZE` (154). Use checked arithmetic; overflow fails `MathOverflow` (E22).
+5. Payer validation: if current lamports > 0, require `payer != target` (guards against payer-as-account griefing), matching Anchor's guard.
+6. Funding:
+   - current lamports == 0: system `create_account` (payer -> target, required lamports, space, program owner), signed by the PDA seeds.
+   - current lamports > 0:
+       a. `required_topup = required.saturating_sub(current_lamports)` (checked; 0 if current >= required).
+       b. if required_topup > 0: system `transfer` (payer -> target, required_topup). The payer must have sufficient funds; otherwise the transfer fails and the transaction aborts.
+       c. system `allocate` (target, space), signed by the PDA seeds. Fails if data length != 0 or owner != system program.
+       d. system `assign` (target, program), signed by the PDA seeds.
+7. After creation, `write_account` writes the discriminator and the struct. If the write fails, the transaction aborts and creation reverts (atomicity).
+
+All CPI calls use `invoke_signed` with the canonical PDA seeds. No unchecked owner or data is accepted. No permissive path is introduced.
+
+### 8.1.3 Why this handles prefunded PDAs
+
+- A third party can only add lamports to a system-owned, zero-data account. They cannot allocate data or change the owner: `allocate` and `assign` require the account to sign, and a PDA signs only for this program.
+- The routine detects system ownership plus zero data and treats the account as creatable, topping up rent and allocating/assigning it to the program. Prefunding no longer blocks creation.
+- Prefunding above the rent minimum is harmless: the top-up is 0 and the extra lamports stay with the account (locked, not a denial of service).
+- Prefunding cannot inject data or an alternate owner, so there is no account-substitution or code-injection risk.
+- If the account already belongs to this program or has data, creation is rejected (`AlreadyInitialized`), preserving append-only and immutable behavior.
+
+### 8.1.4 Existing `create_pda` helper
+
+The existing `create_pda` helper uses only system `create_account` and therefore cannot handle prefunded accounts. Recommendation: extend `create_pda` (or add a new `create_pda_prefunded` helper) with the steps in 8.1.2. Extending the shared helper is safe for the other callers (`match_settlement`, `claim`, `account_state`, `match_escrow`, `fee_liability`) because each caller already guards creation with a data-is-empty check and PDA re-derivation; the helper only runs on empty accounts. It also removes a latent denial-of-service vector from those paths. If the implementation prefers the minimal change, only `anchor_epoch` needs the new routine. The final choice belongs to the implementation task and must preserve every check in 8.1.2.
+
+### 8.1.5 Atomicity
+
+- All validation, funding, allocation, assignment, serialization and EpochHead advancement occur in one instruction and one transaction. Any failure reverts all account creations, rent transfers and writes. No orphaned EpochRecord and no partially advanced EpochHead.
+- Rent top-up from the payer reverts on failure; the payer loses only the transaction fee.
+
+### 8.1.6 Checked arithmetic and failure behavior
+
+- Rent minimum and top-up use checked subtraction (saturating where specified); overflow fails `MathOverflow`.
+- System program errors (insufficient payer funds, allocate on a non-empty account, assign on a non-system-owned account) propagate and abort the transaction.
+- No silent fallback and no permissive branch.
+
+### 8.1.7 EpochHead initialization (Anchor `init`) audit
+
+Anchor version in this repository: 0.31.3 (`Cargo.lock`). Anchor's generated `init`
+constraint code (`generate_create_account`) handles a prefunded PDA as follows:
+
+- It reads `__current_lamports = field.lamports()`.
+- If 0: system `create_account` (payer -> target, rent minimum, space, owner), signed by the PDA seeds.
+- If > 0: requires `payer != target`; computes `required_lamports = rent.minimum_balance(space).max(1).saturating_sub(current_lamports)`; if > 0 transfers that amount from payer to target; then system `allocate` (space) signed by the PDA seeds; then system `assign` (owner) signed by the PDA seeds.
+
+Thus a prefunded EpochHead PDA (system-owned, zero data) is initialized successfully: rent is topped up, space is allocated, and the owner is assigned to the program. Prefunding above the rent minimum is retained. This is the exact mechanism Anchor uses for every `init` account, including `EpochHead`.
+
+Safety conditions relied upon:
+
+- The prefunded account must be owned by the system program and have data length 0. System program `allocate` rejects accounts that are not system-owned or already have data; `assign` rejects non-system-owned accounts. External parties cannot allocate data into a PDA (`allocate` requires the account to sign, which only this program can provide) or change its owner.
+- If the account already belongs to this program (a reinitialization attempt), the create path still runs `allocate` on an already-allocated account, which the system program rejects; the transaction fails. Reinitialization is therefore rejected, not silently accepted.
+- If the account has an unexpected owner, `allocate`/`assign` fail. No permissive path exists.
+- Anchor `init` (not `init_if_needed`) does not skip creation when the account is already program-owned; it still attempts `allocate`, which fails. Hence reinitialization is rejected.
+
+Required test (added to Section 17): prefund the EpochHead PDA before `initialize` and confirm initialization succeeds and yields the exact initial state (scenario 12).
+
+Caveat: this conclusion rests on inspection of Anchor 0.31.3 codegen and Solana system program semantics; runtime verification in CI is still required. If CI shows different behavior, the implementation task must stop and document it.
+
 ## 9. Atomic effects
 
 Exact execution order inside `anchor_epoch`:
 
 1. All authorization and anchor checks (Section 8) pass.
-2. `create_pda(payer, new_epoch, 8 + EpochRecord::SIZE, &[b"epoch", &epoch.to_le_bytes()], bump, system_program)`:
-   creates the account, transfers rent from payer, owner set to program.
-   The bump is the canonical bump from `find_program_address`.
+2. Prefund-safe creation of `new_epoch` (Section 8.1.2), with `space = 8 + EpochRecord::SIZE` (154) and the canonical bump from `find_program_address`:
+   validates owner/data, tops up rent from the payer when prefunded below the minimum,
+   then `allocate` + `assign` to the program (or `create_account` when not prefunded).
+   Owner set to program.
 3. Build the `EpochRecord` value:
    - `version = 1`
    - `bump = canonical bump`
@@ -425,6 +513,14 @@ Threats and mitigations:
 - **Admin setting a root:** no admin instruction can set epoch/root (I15); `anchor_epoch`
   requires 2 threshold signers, not admins.
 
+- **Prefunded PDA denial of service:** a third party transfers lamports to a future
+  Epoch (or other) PDA to block creation. Mitigation: prefund-safe creation routine
+  (Section 8.1) treats a system-owned, zero-data account as creatable, topping up
+  rent and allocating/assigning it to the program; prefunding above the rent minimum
+  is retained, not blocking. Unexpected owners and non-empty data are rejected.
+- **Prefunded EpochHead before initialize:** handled by Anchor's `init` codegen
+  (Section 8.1.7); initialization succeeds and yields the exact initial state.
+
 What the contract does **not** prove (trust boundary, see Section 12):
 
 - Leaf-set completeness.
@@ -502,6 +598,8 @@ anchored while insolvent; payouts then fail at the token transfer (Contract Spec
 
 - A failed anchor reverts entirely: no orphaned epoch record, no head change,
   no rent loss beyond the transaction fee.
+- Prefunding an Epoch PDA cannot block anchoring: the prefund-safe routine creates
+  the account and advances the head in the same transaction (Section 8.1).
 - If anchors stop (no successful anchor for `exit_delay_secs`), any wallet can
   open exit mode (mode 0). This is the safety net and does not require signers.
 - After exit mode opens, anchors can still arrive and the head advances; exit
@@ -527,6 +625,7 @@ Initialization:
 - Incorrect PDA (E03).
 - Incorrect owner (E02).
 - Existing `EpochHead` (reinit rejected).
+- Prefunded `EpochHead` before initialize (must succeed; exact initial state).
 - Incorrect allocation (space mismatch).
 - Initialization failure must not leave partial accounts.
 - Existing Config v2 size remains unchanged (size test passes).
@@ -579,6 +678,20 @@ Atomicity and concurrency:
 - Failed anchor leaves both accounts unchanged.
 - No orphaned EpochRecord.
 
+Prefunded PDA (new, Section 8.1):
+- Epoch PDA does not exist and has zero lamports -> creates normally; head advances.
+- Epoch PDA prefunded with one lamport (below rent minimum) -> top-up, allocate, assign; anchor succeeds.
+- Epoch PDA prefunded below the rent-exempt minimum -> top-up to minimum; anchor succeeds.
+- Epoch PDA prefunded above the rent-exempt minimum -> no top-up; extra lamports retained; anchor succeeds.
+- Payer has insufficient funds to top up rent -> transfer fails; transaction aborts; head unchanged; no partial account.
+- Epoch PDA has unexpected owner -> `InvalidOwner`; transaction aborts; head unchanged.
+- Epoch PDA has non-empty data -> `AlreadyInitialized`; transaction aborts; head unchanged.
+- Epoch PDA already program-owned and initialized -> `AlreadyInitialized`; transaction aborts; head unchanged.
+- Failed account creation leaves EpochHead unchanged (atomicity).
+- Failed account creation leaves no partially initialized EpochRecord (atomicity).
+- Prefunding Epoch N does not permanently prevent anchoring Epoch N (anchor succeeds).
+- Prefunding EpochHead before initialize does not permanently prevent legitimate initialization (init succeeds with exact initial state).
+
 Operational interactions:
 - Anchor while paused (must succeed).
 - Anchor while exit mode is active (must succeed).
@@ -606,6 +719,9 @@ Unresolved (carried forward, not resolved by this design):
    belongs to the implementation task but must preserve checks.
 9. Exact event field set is proposed (Section 10) and not locked by spec; the
    implementation task may adjust names but must keep the listed fields.
+10. Prefund-safe PDA creation routine (Section 8.1) must be implemented before
+   `anchor_epoch`; whether to extend `create_pda` or add a new helper is an
+   implementation decision, but all checks in 8.1.2 are mandatory.
 
 No specification conflict was discovered. No policy was invented. If the
 implementation task finds a conflict, it must stop and document it.
@@ -640,16 +756,25 @@ The future implementation is acceptable when all of the following hold:
 9. `anchor_epoch` succeeds while paused and while exit mode is active.
 10. `EpochAnchored` event emitted on success.
 11. All adversarial tests in Section 17 are implemented and pass in CI.
-12. No source change outside the additive epoch-anchoring scope.
-13. Full diff inspection confirms only intended files changed.
+12. Prefund-safe creation routine implemented per Section 8.1.2 (owner/data validation, rent top-up, allocate, assign, checked arithmetic); no `lamports == 0` gate.
+13. `EpochHead` initialization succeeds when the PDA is prefunded (Anchor `init` behavior, Section 8.1.7).
+14. No source change outside the additive epoch-anchoring scope.
+15. Full diff inspection confirms only intended files changed.
 
 ## 21. Final verdict
 
 **ACCEPT WITH EXPLICIT LIMITATIONS**
 
-The design is complete and implementation-ready against the locked specifications.
+The design is complete and implementation-ready against the locked specifications,
+including the prefunded-PDA denial-of-service remediation (Section 8.1). The
+remediation removes the `lamports == 0` gate and specifies a prefund-safe creation
+routine with owner/data validation, rent top-up, allocate and assign, checked
+arithmetic, and full atomicity. EpochHead initialization via Anchor `init` is
+confirmed prefund-safe by inspection of Anchor 0.31.3 codegen.
+
 Limitations: runtime verification is pending (no implementation yet, local SBF
 toolchain unavailable, event content not asserted, emergency exit/freeze not
-implemented, multisig PDA bootstrap unsupported). These are pre-existing and do
-not block the design. Epoch Anchoring implementation may proceed only after
-independent review of this document and the spec wording.
+implemented, multisig PDA bootstrap unsupported, Anchor init behavior not yet
+exercised in CI). These are pre-existing or environment-related and do not block
+the design. Epoch Anchoring implementation may proceed only after independent review
+of this document and the spec wording.
