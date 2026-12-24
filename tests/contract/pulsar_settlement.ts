@@ -5796,7 +5796,7 @@ describe("pulsar_settlement", () => {
     const logs = txInfo!.meta!.logMessages!;
     const parser = new anchor.EventParser(program.programId, new anchor.BorshCoder(program.idl));
     const events = Array.from(parser.parseLogs(logs));
-    const ev = events.find((e: any) => e.name === "EpochAnchored");
+    const ev = events.find((e: any) => e.name === "epochAnchored");
     assert.isDefined(ev, `EpochAnchored event not found; got ${events.map((e: any) => e.name).join(",")}`);
     const data = (ev as any).data;
     assert.equal(data.epoch.toString(), String(beforeEpoch + 1));
