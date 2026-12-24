@@ -592,10 +592,12 @@ every rotation.
 
 ### 5.2 Active signer sets
 
-- A three-signature routine accepts the current set, or the previous set while
-  `now_ts < previous_valid_until_ts`.
-- All three keys must belong to the same set. A mix of current and previous fails.
-- A one-signature routine accepts any key in an active set.
+- A threshold (2-of-3) routine requires exactly two distinct detached signatures
+  from one active 3-key signer set. The active set is the current set, or the
+  previous set while `now_ts < previous_valid_until_ts`.
+- Both signatures must come from the same set. A mix of current and previous
+  signers is rejected. Duplicate signer keys never count toward the two.
+- A one-signature routine accepts any single key in an active set.
 - After the overlap ends, the previous set is invalid for all instructions.
 - Signer rotation is an admin action with the admin timelock. It blocks a
   second rotation while the previous overlap is still live.
@@ -622,7 +624,7 @@ transaction. `open_exit_mode` mode 0 (timeout) needs no role.
 
 - `epoch_head` is the only pointer. It has no admin setter.
 - `epoch_head` starts at epoch 0 with `EMPTY_ROOT`, `closed_at = init time`.
-- `anchor_epoch` creates epoch `head.epoch + 1`, requires three detached
+- `anchor_epoch` creates epoch `head.epoch + 1`, requires two detached
   signatures from one active set, and updates `epoch_head` in the same
   instruction. Either both happen or neither.
 - An epoch record is valid when its PDA exists, its owner is the program, its
