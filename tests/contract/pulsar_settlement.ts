@@ -4266,6 +4266,699 @@ describe("pulsar_settlement", () => {
     if (beforeEscrowData) assert.deepEqual(Buffer.from(afterEscrow!.data), beforeEscrowData);
   });
 
+  // ---------- Phase 4D-4 end-to-end audit ----------
 
+  type AuditSnap = {
+    vault: bigint;
+    fee: bigint;
+    states: Record<string, { seq: bigint; available: bigint; reserved: bigint }>;
+    escrow: {
+      status: number;
+      reservedA: bigint;
+      reservedB: bigint;
+      closedAt: bigint;
+    } | null;
+  };
+
+  async function auditSnap(
+    players: { label: string; kp: Keypair }[],
+    escrowPk: PublicKey | null
+  ): Promise<AuditSnap> {
+    const states: AuditSnap["states"] = {};
+    for (const p of players) {
+      const st = await fetchAccountState(pdaAccountState(p.kp.publicKey));
+      states[p.label] = {
+        seq: BigInt(st.seq.toString()),
+        available: BigInt(st.available.toString()),
+        reserved: BigInt(st.reserved.toString()),
+      };
+    }
+    const feeInfo = await conn.getAccountInfo(pdaFeeLiability());
+    const fee = feeInfo
+      ? BigInt(decodeFeeLiability(Buffer.from(feeInfo.data)).total.toString())
+      : 0n;
+    let escrow: AuditSnap["escrow"] = null;
+    if (escrowPk) {
+      const info = await conn.getAccountInfo(escrowPk);
+      if (info) {
+        const e = decodeMatchEscrow(Buffer.from(info.data));
+        escrow = {
+          status: e.status,
+          reservedA: BigInt(e.reservedA.toString()),
+          reservedB: BigInt(e.reservedB.toString()),
+          closedAt: BigInt(e.closedAt.toString()),
+        };
+      }
+    }
+    return { vault: await tokenBal(vault), fee, states, escrow };
+  }
+
+  function auditLiabilities(s: AuditSnap): bigint {
+    let total = s.fee;
+    for (const st of Object.values(s.states)) total += st.available + st.reserved;
+    return total;
+  }
+  function auditResidual(s: AuditSnap): bigint {
+    return s.vault - auditLiabilities(s);
+  }
+  function assertAuditInvariant(s: AuditSnap, label: string) {
+    assert.isTrue(
+      s.vault >= auditLiabilities(s),
+      `${label}: vault ${s.vault} < liabilities ${auditLiabilities(s)}`
+    );
+  }
+  async function auditKind1Withdraw(
+    kp: Keypair,
+    withdrawId: Buffer,
+    amount: number,
+    prevSeq: bigint,
+    prevBal: bigint,
+    newSeq: bigint,
+    newBal: bigint,
+    nonceFill: number
+  ) {
+    const receipt = withdrawalReceipt({
+      id: withdrawId,
+      payee: kp.publicKey,
+      amount,
+      nonceFill,
+    });
+    const tr: Tr = {
+      creditFlag: 0,
+      wPrevSeq: prevSeq,
+      wPrevBalance: prevBal,
+      wNewSeq: newSeq,
+      wNewBalance: newBal,
+    };
+    const built = await buildWithdrawTx({
+      wallet: kp.publicKey,
+      matchId: withdrawId,
+      receipt,
+      tr,
+      createAta: false,
+      kind: 1,
+      walletSigner: true,
+      walletKp: kp,
+    });
+    const sig = await send(built.tx);
+    return { receipt, tr, built, sig };
+  }
+
+  it("Audit E2E 1: deposit -> reserve -> winner settle -> partial and full withdraw", async () => {
+    const A = Keypair.generate();
+    const B = Keypair.generate();
+    await fundPlayer(A, 2_000_000);
+    await fundPlayer(B, 2_000_000);
+    const players = [{ label: "A", kp: A }, { label: "B", kp: B }];
+    const matchId = id(0x01);
+    const escrow = pdaMatchEscrow(matchId);
+
+    const s0 = await auditSnap(players, escrow);
+    assertAuditInvariant(s0, "after deposit");
+    assert.isNull(s0.escrow);
+    assert.equal(s0.states.A.available + s0.states.A.reserved, 2_000_000n);
+    assert.equal(s0.states.B.available + s0.states.B.reserved, 2_000_000n);
+
+    const { tx: reserveTx } = await reserveHelper(A, B, matchId, STAKE);
+    await send(reserveTx);
+    const s1 = await auditSnap(players, escrow);
+    assertAuditInvariant(s1, "after reserve");
+    assert.equal(auditResidual(s1), auditResidual(s0), "reserve must conserve liabilities");
+    assert.equal(s1.states.A.available, 1_000_000n);
+    assert.equal(s1.states.A.reserved, 1_000_000n);
+    assert.equal(s1.states.A.seq, s0.states.A.seq + 1n);
+    assert.equal(s1.states.B.available, 1_000_000n);
+    assert.equal(s1.states.B.reserved, 1_000_000n);
+    assert.equal(s1.states.B.seq, s0.states.B.seq + 1n);
+    assert.equal(s1.escrow!.status, 0);
+    assert.equal(s1.escrow!.reservedA, 1_000_000n);
+    assert.equal(s1.escrow!.reservedB, 1_000_000n);
+    assert.equal(s1.vault, s0.vault);
+
+    const settleReceipt = winReceipt({ matchId, playerA: A, playerB: B });
+    const { tx: settleTx } = await buildSettleTx(A, B, matchId, settleReceipt);
+    await send(settleTx);
+    const s2 = await auditSnap(players, escrow);
+    assertAuditInvariant(s2, "after winner settle");
+    assert.equal(
+      auditResidual(s2),
+      auditResidual(s1),
+      "winner settle must conserve total liabilities"
+    );
+    assert.equal(s2.states.A.available, 2_960_000n);
+    assert.equal(s2.states.A.reserved, 0n);
+    assert.equal(s2.states.A.seq, s1.states.A.seq + 1n);
+    assert.equal(s2.states.B.available, 1_000_000n);
+    assert.equal(s2.states.B.reserved, 0n);
+    assert.equal(s2.states.B.seq, s1.states.B.seq + 1n);
+    assert.equal(s2.fee - s1.fee, 40_000n);
+    assert.equal(s2.vault, s1.vault);
+    assert.equal(s2.escrow!.status, 1);
+    assert.equal(s2.escrow!.reservedA, 0n);
+    assert.equal(s2.escrow!.reservedB, 0n);
+    assert.isAbove(Number(s2.escrow!.closedAt), 0);
+    assert.isNull(await conn.getAccountInfo(pdaMs(matchId)));
+    assert.isNull(await conn.getAccountInfo(pdaClaim(0, matchId, A.publicKey)));
+
+    await auditKind1Withdraw(
+      A,
+      id(0x02),
+      1_000_000,
+      s2.states.A.seq,
+      s2.states.A.available,
+      s2.states.A.seq + 1n,
+      1_960_000n,
+      301
+    );
+    const s3 = await auditSnap(players, escrow);
+    assertAuditInvariant(s3, "after partial withdraw");
+    assert.equal(auditResidual(s3), auditResidual(s2), "withdraw must conserve liabilities");
+    assert.equal(s3.states.A.available, 1_960_000n);
+    assert.equal(s3.states.A.reserved, 0n);
+    assert.equal(s3.states.A.seq, s2.states.A.seq + 1n);
+    assert.equal(s3.vault, s2.vault - 1_000_000n);
+    assert.equal(await tokenBal(ataOf(A.publicKey)), 1_000_000n);
+    assert.isNotNull(await conn.getAccountInfo(pdaClaim(1, id(0x02), A.publicKey)));
+    assert.isNull(await conn.getAccountInfo(pdaMs(matchId)));
+
+    await auditKind1Withdraw(
+      A,
+      id(0x03),
+      1_960_000,
+      s3.states.A.seq,
+      s3.states.A.available,
+      s3.states.A.seq + 1n,
+      0n,
+      302
+    );
+    const s4 = await auditSnap(players, escrow);
+    assertAuditInvariant(s4, "after full withdraw");
+    assert.equal(auditResidual(s4), auditResidual(s3));
+    assert.equal(s4.states.A.available, 0n);
+    assert.equal(s4.states.A.seq, s3.states.A.seq + 1n);
+    assert.equal(s4.states.B.available, 1_000_000n);
+    assert.equal(s4.vault, s3.vault - 1_960_000n);
+    assert.equal(await tokenBal(ataOf(A.publicKey)), 2_960_000n);
+  });
+
+  it("Audit E2E 2: deposit -> reserve -> draw settle -> both players withdraw", async () => {
+    const A = Keypair.generate();
+    const B = Keypair.generate();
+    await fundPlayer(A, 2_000_000);
+    await fundPlayer(B, 2_000_000);
+    const players = [{ label: "A", kp: A }, { label: "B", kp: B }];
+    const matchId = id(0x04);
+    const escrow = pdaMatchEscrow(matchId);
+
+    const { tx: reserveTx } = await reserveHelper(A, B, matchId, STAKE);
+    await send(reserveTx);
+    const s1 = await auditSnap(players, escrow);
+    assertAuditInvariant(s1, "after reserve");
+
+    const receipt = drawReceipt({ matchId, playerA: A, playerB: B });
+    const { tx: settleTx } = await buildSettleTx(A, B, matchId, receipt);
+    await send(settleTx);
+    const s2 = await auditSnap(players, escrow);
+    assertAuditInvariant(s2, "after draw settle");
+    assert.equal(auditResidual(s2), auditResidual(s1), "draw settle must conserve liabilities");
+    assert.equal(s2.states.A.available, 2_000_000n);
+    assert.equal(s2.states.A.reserved, 0n);
+    assert.equal(s2.states.A.seq, s1.states.A.seq + 1n);
+    assert.equal(s2.states.B.available, 2_000_000n);
+    assert.equal(s2.states.B.reserved, 0n);
+    assert.equal(s2.states.B.seq, s1.states.B.seq + 1n);
+    assert.equal(s2.fee, s1.fee, "draw adds no fee");
+    assert.equal(s2.vault, s1.vault, "draw moves no USDC");
+    assert.equal(s2.escrow!.status, 1);
+    assert.equal(s2.escrow!.reservedA, 0n);
+    assert.equal(s2.escrow!.reservedB, 0n);
+
+    await auditKind1Withdraw(
+      A,
+      id(0x05),
+      2_000_000,
+      s2.states.A.seq,
+      s2.states.A.available,
+      s2.states.A.seq + 1n,
+      0n,
+      303
+    );
+    await auditKind1Withdraw(
+      B,
+      id(0x06),
+      2_000_000,
+      s2.states.B.seq,
+      s2.states.B.available,
+      s2.states.B.seq + 1n,
+      0n,
+      304
+    );
+    const s3 = await auditSnap(players, escrow);
+    assertAuditInvariant(s3, "after both withdraw");
+    assert.equal(auditResidual(s3), auditResidual(s2));
+    assert.equal(s3.states.A.available, 0n);
+    assert.equal(s3.states.B.available, 0n);
+    assert.equal(s3.vault, s1.vault - 4_000_000n);
+    assert.equal(await tokenBal(ataOf(A.publicKey)), 2_000_000n);
+    assert.equal(await tokenBal(ataOf(B.publicKey)), 2_000_000n);
+
+    // Duplicate draw settlement must fail and change nothing.
+    const receipt2 = drawReceipt({ matchId, playerA: A, playerB: B, nonceFill: 9 });
+    const { tx: dupTx } = await buildSettleTx(A, B, matchId, receipt2);
+    const val = await simulate(dupTx);
+    assert.isNotNull(val.err);
+    const ce = decodeCustom(val.err);
+    assert.equal(ce?.name, "MatchStateInvalid");
+    const s4 = await auditSnap(players, escrow);
+    assert.deepEqual(s4, s3, "failed duplicate settlement must leave state unchanged");
+  });
+
+  it("Audit E2E 3: partial withdraw -> reserve remaining available -> settle", async () => {
+    const A = Keypair.generate();
+    const B = Keypair.generate();
+    await fundPlayer(A, 2_500_000);
+    await fundPlayer(B, 2_000_000);
+    const players = [{ label: "A", kp: A }, { label: "B", kp: B }];
+    const matchId = id(0x07);
+    const escrow = pdaMatchEscrow(matchId);
+
+    const s0 = await auditSnap(players, escrow);
+    assert.equal(s0.states.A.available, 2_500_000n);
+    assert.equal(s0.states.B.available, 2_000_000n);
+
+    await auditKind1Withdraw(
+      A,
+      id(0x08),
+      500_000,
+      s0.states.A.seq,
+      s0.states.A.available,
+      s0.states.A.seq + 1n,
+      2_000_000n,
+      305
+    );
+    const s1 = await auditSnap(players, escrow);
+    assertAuditInvariant(s1, "after partial withdraw");
+    assert.equal(auditResidual(s1), auditResidual(s0));
+    assert.equal(s1.states.A.available, 2_000_000n);
+    assert.equal(await tokenBal(ataOf(A.publicKey)), 500_000n);
+
+    const { tx: reserveTx } = await reserveHelper(A, B, matchId, STAKE);
+    await send(reserveTx);
+    const s2 = await auditSnap(players, escrow);
+    assertAuditInvariant(s2, "after reserve of remaining available");
+    assert.equal(auditResidual(s2), auditResidual(s1));
+    assert.equal(s2.states.A.available, 1_000_000n);
+    assert.equal(s2.states.A.reserved, 1_000_000n);
+    assert.equal(s2.states.B.available, 1_000_000n);
+    assert.equal(s2.states.B.reserved, 1_000_000n);
+    assert.equal(s2.escrow!.status, 0);
+
+    // Player B wins this time.
+    const receipt = winReceipt({ matchId, playerA: A, playerB: B, winner: "b" });
+    const { tx: settleTx } = await buildSettleTx(A, B, matchId, receipt);
+    await send(settleTx);
+    const s3 = await auditSnap(players, escrow);
+    assertAuditInvariant(s3, "after B win settle");
+    assert.equal(auditResidual(s3), auditResidual(s2));
+    assert.equal(s3.states.A.available, 1_000_000n);
+    assert.equal(s3.states.A.reserved, 0n);
+    assert.equal(s3.states.B.available, 2_960_000n);
+    assert.equal(s3.states.B.reserved, 0n);
+    assert.equal(s3.fee - s2.fee, 40_000n);
+    assert.equal(s3.vault, s2.vault);
+    assert.equal(s3.escrow!.status, 1);
+
+    await auditKind1Withdraw(
+      A,
+      id(0x09),
+      1_000_000,
+      s3.states.A.seq,
+      s3.states.A.available,
+      s3.states.A.seq + 1n,
+      0n,
+      306
+    );
+    await auditKind1Withdraw(
+      B,
+      id(0x0a),
+      2_960_000,
+      s3.states.B.seq,
+      s3.states.B.available,
+      s3.states.B.seq + 1n,
+      0n,
+      307
+    );
+    const s4 = await auditSnap(players, escrow);
+    assertAuditInvariant(s4, "after final withdrawals");
+    assert.equal(auditResidual(s4), auditResidual(s3));
+    assert.equal(s4.states.A.available, 0n);
+    assert.equal(s4.states.B.available, 0n);
+    assert.equal(await tokenBal(ataOf(A.publicKey)), 1_500_000n);
+    assert.equal(await tokenBal(ataOf(B.publicKey)), 2_960_000n);
+  });
+
+  it("Audit E2E 4: failed settlement leaves state unchanged, then valid settlement retries", async () => {
+    const A = Keypair.generate();
+    const B = Keypair.generate();
+    await fundPlayer(A, 2_000_000);
+    await fundPlayer(B, 2_000_000);
+    const players = [{ label: "A", kp: A }, { label: "B", kp: B }];
+    const matchId = id(0x0b);
+    const escrow = pdaMatchEscrow(matchId);
+    const { tx: reserveTx } = await reserveHelper(A, B, matchId, STAKE);
+    await send(reserveTx);
+    const s1 = await auditSnap(players, escrow);
+
+    const expired = winReceipt({
+      matchId,
+      playerA: A,
+      playerB: B,
+      expiry: nowSec() - 1000,
+    });
+    const { tx: badTx } = await buildSettleTx(A, B, matchId, expired);
+    const beforeA = await accountData(pdaAccountState(A.publicKey), "account_state_a");
+    const beforeB = await accountData(pdaAccountState(B.publicKey), "account_state_b");
+    const beforeEscrow = await accountData(escrow, "match_escrow");
+    const feeInfo = await conn.getAccountInfo(pdaFeeLiability());
+    const beforeFee = feeInfo ? Buffer.from(feeInfo.data) : null;
+
+    const raw = await sendRawAndWait(badTx);
+    assert.isNotNull(raw.meta.meta!.err, "expired settlement must fail");
+    const ce = decodeCustom(raw.meta.meta!.err);
+    assert.equal(ce?.name, "ExpiredReceipt");
+    assert.deepEqual(await accountData(pdaAccountState(A.publicKey), "account_state_a"), beforeA);
+    assert.deepEqual(await accountData(pdaAccountState(B.publicKey), "account_state_b"), beforeB);
+    assert.deepEqual(await accountData(escrow, "match_escrow"), beforeEscrow);
+    const feeAfter = await conn.getAccountInfo(pdaFeeLiability());
+    if (beforeFee) assert.deepEqual(Buffer.from(feeAfter!.data), beforeFee);
+    else assert.isNull(feeAfter);
+    assert.equal(await tokenBal(vault), s1.vault);
+    assert.isNull(await conn.getAccountInfo(pdaMs(matchId)));
+    assert.isNull(await conn.getAccountInfo(pdaClaim(0, matchId, A.publicKey)));
+    const s2 = await auditSnap(players, escrow);
+    assert.deepEqual(s2, s1, "failed settlement must leave snapshot unchanged");
+
+    // Retry with a fresh valid receipt for the same match.
+    const receipt = winReceipt({ matchId, playerA: A, playerB: B });
+    const { tx: settleTx } = await buildSettleTx(A, B, matchId, receipt);
+    await send(settleTx);
+    const s3 = await auditSnap(players, escrow);
+    assertAuditInvariant(s3, "after retry settlement");
+    assert.equal(auditResidual(s3), auditResidual(s2));
+    assert.equal(s3.states.A.available, 2_960_000n);
+    assert.equal(s3.states.A.reserved, 0n);
+    assert.equal(s3.states.B.reserved, 0n);
+    assert.equal(s3.fee - s2.fee, 40_000n);
+    assert.equal(s3.escrow!.status, 1);
+  });
+
+  it("Audit E2E 5: pause blocks deposit only; settle and withdraw remain available", async () => {
+    const A = Keypair.generate();
+    const B = Keypair.generate();
+    await fundPlayer(A, 2_000_000);
+    await fundPlayer(B, 2_000_000);
+    const players = [{ label: "A", kp: A }, { label: "B", kp: B }];
+    const matchId = id(0x0c);
+    const escrow = pdaMatchEscrow(matchId);
+    const { tx: reserveTx } = await reserveHelper(A, B, matchId, STAKE);
+    await send(reserveTx);
+    const s1 = await auditSnap(players, escrow);
+
+    const auth = signers[0];
+    const pauseIx = await program.methods
+      .pause()
+      .accountsPartial({ config, authority: auth.publicKey })
+      .instruction();
+    await send(await compileV0([pauseIx], [auth]));
+    try {
+      // Deposit must fail with Paused and leave state/vault unchanged.
+      const U = Keypair.generate();
+      const ata = ataOf(U.publicKey);
+      await send(await compileV0([createAtaIx(U.publicKey)]));
+      await send(
+        await compileV0([
+          SystemProgram.transfer({
+            fromPubkey: payer.publicKey,
+            toPubkey: U.publicKey,
+            lamports: 5_000_000,
+          }),
+        ])
+      );
+      await mintTo(conn, payer, mint, ata, payer, 500_000);
+      const vaultBeforeDeposit = await tokenBal(vault);
+      const depIx = await depositIx(U.publicKey, ata, 500_000);
+      const depTx = await compileV0([depIx], [U]);
+      for (const k of depIx.keys) if (k.pubkey.equals(U.publicKey)) k.isSigner = true;
+      const depVal = await simulate(depTx);
+      assert.isNotNull(depVal.err);
+      assert.equal(decodeCustom(depVal.err)?.name, "Paused");
+      assert.isNull(await conn.getAccountInfo(pdaAccountState(U.publicKey)));
+      assert.equal(await tokenBal(vault), vaultBeforeDeposit);
+      assert.equal(await tokenBal(ata), 500_000n);
+
+      // Settlement is not blocked by pause.
+      const receipt = winReceipt({ matchId, playerA: A, playerB: B });
+      const { tx: settleTx } = await buildSettleTx(A, B, matchId, receipt);
+      await send(settleTx);
+      const s2 = await auditSnap(players, escrow);
+      assertAuditInvariant(s2, "after settle while paused");
+      assert.equal(auditResidual(s2), auditResidual(s1));
+      assert.equal(s2.states.A.available, 2_960_000n);
+      assert.equal(s2.fee - s1.fee, 40_000n);
+      assert.equal(s2.escrow!.status, 1);
+
+      // Withdrawal is not blocked by pause.
+      await auditKind1Withdraw(
+        A,
+        id(0x0d),
+        1_000_000,
+        s2.states.A.seq,
+        s2.states.A.available,
+        s2.states.A.seq + 1n,
+        1_960_000n,
+        308
+      );
+      const s3 = await auditSnap(players, escrow);
+      assertAuditInvariant(s3, "after withdraw while paused");
+      assert.equal(auditResidual(s3), auditResidual(s2));
+      assert.equal(s3.states.A.available, 1_960_000n);
+      assert.equal(s3.vault, s2.vault - 1_000_000n);
+    } finally {
+      const unpauseIx = await program.methods
+        .unpause()
+        .accountsPartial({ config, authority: auth.publicKey })
+        .instruction();
+      await send(await compileV0([unpauseIx], [auth]));
+    }
+  });
+
+  it("Audit E2E 6: canonical settle and legacy match-payout withdraw share one spent state", async () => {
+    const A = Keypair.generate();
+    const B = Keypair.generate();
+    await fundPlayer(A, 3_000_000);
+    await fundPlayer(B, 3_000_000);
+    const players = [{ label: "A", kp: A }, { label: "B", kp: B }];
+    const matchId = id(0x0e);
+    const escrow = pdaMatchEscrow(matchId);
+    const { tx: reserveTx } = await reserveHelper(A, B, matchId, STAKE);
+    await send(reserveTx);
+    const s1 = await auditSnap(players, escrow);
+    assert.equal(s1.states.A.available, 2_000_000n);
+    assert.equal(s1.states.A.reserved, 1_000_000n);
+
+    const receipt = winReceipt({ matchId, playerA: A, playerB: B });
+    const { tx: settleTx } = await buildSettleTx(A, B, matchId, receipt);
+    await send(settleTx);
+    const s2 = await auditSnap(players, escrow);
+    assertAuditInvariant(s2, "after settle");
+    assert.equal(auditResidual(s2), auditResidual(s1));
+    assert.equal(s2.states.A.available, 3_960_000n);
+    assert.equal(s2.states.A.reserved, 0n);
+    assert.equal(s2.fee - s1.fee, 40_000n);
+    assert.equal(s2.escrow!.status, 1);
+
+    // Legacy match-payout withdraw for the same match ID, from the same
+    // AccountState.available. It must only pay from available and cannot
+    // create a second match liability.
+    const legacyTr: Tr = {
+      creditFlag: 0,
+      wPrevSeq: s2.states.A.seq,
+      wPrevBalance: s2.states.A.available,
+      wNewSeq: s2.states.A.seq + 1n,
+      wNewBalance: 2_000_000n,
+    };
+    const legacy = await buildWithdrawTx({
+      wallet: A.publicKey,
+      matchId,
+      receipt,
+      tr: legacyTr,
+      createAta: false,
+      kind: 0,
+    });
+    await send(legacy.tx);
+    const s3 = await auditSnap(players, escrow);
+    assertAuditInvariant(s3, "after legacy match payout");
+    assert.equal(auditResidual(s3), auditResidual(s2));
+    assert.equal(s3.states.A.available, 2_000_000n);
+    assert.equal(s3.states.A.reserved, 0n);
+    assert.equal(s3.states.A.seq, s2.states.A.seq + 1n);
+    assert.equal(s3.vault, s2.vault - 1_960_000n);
+    assert.equal(await tokenBal(ataOf(A.publicKey)), 1_960_000n);
+    assert.isNotNull(await conn.getAccountInfo(pdaClaim(0, matchId, A.publicKey)));
+    const ms = await fetchMatchSettlement(pdaMs(matchId));
+    assert.equal(ms.status, 1);
+    assert.equal(ms.paidBitmap, 1);
+
+    // Replay of the legacy match payout is rejected by the Claim PDA.
+    const replayTr: Tr = {
+      creditFlag: 0,
+      wPrevSeq: s3.states.A.seq,
+      wPrevBalance: s3.states.A.available,
+      wNewSeq: s3.states.A.seq + 1n,
+      wNewBalance: 40_000n,
+    };
+    const beforeA = await accountData(pdaAccountState(A.publicKey), "account_state_a");
+    await expectSimError(
+      {
+        wallet: A.publicKey,
+        matchId,
+        receipt,
+        tr: replayTr,
+        createAta: false,
+        kind: 0,
+      },
+      "ClaimExists"
+    );
+    assert.deepEqual(await accountData(pdaAccountState(A.publicKey), "account_state_a"), beforeA);
+
+    // A withdrawal receipt bound to the stale pre-settlement state is rejected.
+    const staleReceipt = withdrawalReceipt({
+      id: id(0x0f),
+      payee: A.publicKey,
+      amount: 1_960_000,
+      nonceFill: 309,
+    });
+    const staleTr: Tr = {
+      creditFlag: 0,
+      wPrevSeq: s2.states.A.seq,
+      wPrevBalance: s2.states.A.available,
+      wNewSeq: s2.states.A.seq + 1n,
+      wNewBalance: 2_000_000n,
+    };
+    await expectSimError(
+      {
+        wallet: A.publicKey,
+        matchId: id(0x0f),
+        receipt: staleReceipt,
+        tr: staleTr,
+        createAta: false,
+        kind: 1,
+        walletSigner: true,
+        walletKp: A,
+      },
+      "StatePrevMismatch"
+    );
+    assert.isNull(await conn.getAccountInfo(pdaClaim(1, id(0x0f), A.publicKey)));
+
+    // Remaining available is still exactly the residual entitlement.
+    await auditKind1Withdraw(
+      A,
+      id(0x10),
+      2_000_000,
+      s3.states.A.seq,
+      s3.states.A.available,
+      s3.states.A.seq + 1n,
+      0n,
+      310
+    );
+    const s4 = await auditSnap(players, escrow);
+    assertAuditInvariant(s4, "after final withdraw");
+    assert.equal(auditResidual(s4), auditResidual(s3));
+    assert.equal(s4.states.A.available, 0n);
+    assert.equal(await tokenBal(ataOf(A.publicKey)), 3_960_000n);
+  });
+
+  it("Audit E2E 7: concurrent settle_match and legacy match-payout withdraw: exactly one lands", async () => {
+    const A = Keypair.generate();
+    const B = Keypair.generate();
+    await fundPlayer(A, 2_000_000);
+    await fundPlayer(B, 2_000_000);
+    const players = [{ label: "A", kp: A }, { label: "B", kp: B }];
+    const matchId = id(0x31);
+    const escrow = pdaMatchEscrow(matchId);
+    const { tx: reserveTx } = await reserveHelper(A, B, matchId, STAKE);
+    await send(reserveTx);
+    const s1 = await auditSnap(players, escrow);
+    assert.equal(s1.states.A.available, 1_000_000n);
+    assert.equal(s1.states.A.reserved, 1_000_000n);
+
+    const legacyReceipt = winReceipt({
+      matchId,
+      playerA: A,
+      playerB: B,
+      amount: 500_000,
+      nonceFill: 311,
+    });
+    const legacyTr: Tr = {
+      creditFlag: 0,
+      wPrevSeq: s1.states.A.seq,
+      wPrevBalance: s1.states.A.available,
+      wNewSeq: s1.states.A.seq + 1n,
+      wNewBalance: 500_000n,
+    };
+    const legacy = await buildWithdrawTx({
+      wallet: A.publicKey,
+      matchId,
+      receipt: legacyReceipt,
+      tr: legacyTr,
+      createAta: false,
+      kind: 0,
+    });
+    const settleReceipt = winReceipt({ matchId, playerA: A, playerB: B });
+    const { tx: settleTx } = await buildSettleTx(A, B, matchId, settleReceipt);
+    const results = await submitConcurrent([legacy.tx, settleTx]);
+    const metas = await Promise.all(results.map((r) => txMeta(r.sig)));
+    const ok = metas.map((m) => m.meta!.err === null);
+    assert.equal(ok.filter(Boolean).length, 1, `exactly one must land: ${JSON.stringify(metas.map((m) => m.meta!.err))}`);
+    const loserIdx = ok.indexOf(false);
+    const loserErr = decodeCustom(metas[loserIdx].meta!.err);
+    assert.equal(loserErr?.name, "StatePrevMismatch");
+
+    let s2 = await auditSnap(players, escrow);
+    assertAuditInvariant(s2, "after concurrent race");
+    assert.equal(auditResidual(s2), auditResidual(s1));
+    if (ok[0]) {
+      // Legacy withdraw landed first: 500k paid out, escrow still open.
+      assert.equal(s2.vault, s1.vault - 500_000n);
+      assert.equal(s2.states.A.available, 500_000n);
+      assert.equal(s2.states.A.reserved, 1_000_000n);
+      assert.equal(s2.escrow!.status, 0);
+      assert.equal(s2.fee, s1.fee);
+      assert.isNotNull(await conn.getAccountInfo(pdaClaim(0, matchId, A.publicKey)));
+
+      // Retry settlement with fresh prev state; no double payment.
+      const { tx: retryTx } = await buildSettleTx(A, B, matchId, settleReceipt);
+      await send(retryTx);
+      s2 = await auditSnap(players, escrow);
+      assertAuditInvariant(s2, "after settlement retry");
+      assert.equal(auditResidual(s2), auditResidual(s1));
+      assert.equal(s2.states.A.available, 2_460_000n);
+      assert.equal(s2.states.A.reserved, 0n);
+      assert.equal(s2.states.B.available, 1_000_000n);
+      assert.equal(s2.states.B.reserved, 0n);
+      assert.equal(s2.fee - s1.fee, 40_000n);
+      assert.equal(s2.vault, s1.vault - 500_000n);
+      assert.equal(s2.escrow!.status, 1);
+    } else {
+      // Settlement landed first: legacy withdraw failed with stale prev state.
+      assert.equal(s2.vault, s1.vault);
+      assert.equal(s2.states.A.available, 2_960_000n);
+      assert.equal(s2.states.A.reserved, 0n);
+      assert.equal(s2.states.B.reserved, 0n);
+      assert.equal(s2.fee - s1.fee, 40_000n);
+      assert.equal(s2.escrow!.status, 1);
+      assert.isNull(await conn.getAccountInfo(pdaClaim(0, matchId, A.publicKey)));
+    }
+  });
 
 });
