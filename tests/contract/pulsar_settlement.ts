@@ -407,6 +407,26 @@ describe("pulsar_settlement", () => {
       post: toBig(postM![1]),
     };
   }
+
+  // Read an account balance as BigInt from raw JSON to avoid JS double
+  // precision loss on large lamport values.
+  async function exactBalance(pk: PublicKey): Promise<bigint> {
+    const fetchFn: any = (globalThis as any).fetch;
+    const resp = await fetchFn(conn.rpcEndpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "getBalance",
+        params: [pk.toBase58(), { commitment: "confirmed" }],
+      }),
+    });
+    const text = await resp.text();
+    const m = text.match(/"value":([0-9]+)/);
+    assert.isNotNull(m, `balance value not found for ${pk.toBase58()}`);
+    return BigInt(m![1]);
+  }
   function id(fill: number): Buffer {
     return Buffer.alloc(32, fill);
   }
@@ -5636,7 +5656,7 @@ describe("pulsar_settlement", () => {
     const poorBefore = BigInt(await conn.getBalance(poor.publicKey));
     assert.isAbove(Number(poorBefore), 0, "poor payer must be funded");
     assert.equal(poorBefore, BigInt(poorAmount), "poor payer funded amount");
-    const feePayerBefore = BigInt(await conn.getBalance(payer.publicKey));
+    const feePayerBefore = await exactBalance(payer.publicKey);
 
     // The funded provider wallet pays the transaction fee; the poor account is
     // the instruction payer and must fail the rent top-up.
@@ -5672,7 +5692,9 @@ describe("pulsar_settlement", () => {
       eb.pre.slice(1),
       "no other account may gain or lose lamports (no rent transfer)"
     );
-    const feePayerAfter = BigInt(await conn.getBalance(payer.publicKey));
+    const feePayerAfter = await exactBalance(payer.publicKey);
+    assert.equal(feePayerBefore, eb.pre[0], "fee payer balance before matches tx pre-balance");
+    assert.equal(feePayerAfter, eb.post[0], "fee payer balance after matches tx post-balance");
     assert.equal(feePayerBefore - feePayerAfter, eb.fee, "fee payer balance rollback accounting for fee");
     const poorAfter = BigInt(await conn.getBalance(poor.publicKey));
     assert.equal(poorAfter, poorBefore, "instruction payer must be unchanged (no rent transfer)");
