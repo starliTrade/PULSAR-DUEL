@@ -2359,7 +2359,7 @@ describe("pulsar_settlement", () => {
       { label: "match_settlement", account: msPda, size: 221 },
       { label: "claim", account: paid.built.claim, size: 115 },
       { label: "account_state", account: paid.built.accountState, size: 290 },
-      { label: "config", account: config, size: 378 },
+      { label: "config", account: config, size: 751 },
     ];
     for (const c of checks) {
       const info = await conn.getAccountInfo(c.account);
