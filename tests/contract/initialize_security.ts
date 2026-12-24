@@ -356,9 +356,9 @@ describe("initialize_security", () => {
     const prefundExcess = 5000;
     const prefundLamports = epochHeadRentMin + prefundExcess;
     const airdropSig = await conn.requestAirdrop(epochHeadPda, prefundLamports);
-    await conn.confirmTransaction(airdropSig, "confirmed");
+    await conn.confirmTransaction(airdropSig, "finalized");
 
-    const preInfo = await conn.getAccountInfo(epochHeadPda);
+    const preInfo = await conn.getAccountInfo(epochHeadPda, "confirmed");
     assert.isNotNull(preInfo, "prefunded epoch_head account missing");
     assert.equal(
       preInfo!.owner.toBase58(),

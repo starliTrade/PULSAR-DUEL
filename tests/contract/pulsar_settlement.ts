@@ -5596,19 +5596,35 @@ describe("pulsar_settlement", () => {
     const newEpoch = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
     const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
     const ehBefore = await accountData(EPOCH_HEAD_PDA, "epoch_head");
-    // Prefund 1 lamport so the anchor path must top up / allocate / assign.
-    const prefundSig = await conn.requestAirdrop(newEpoch, 1);
-    await conn.confirmTransaction(prefundSig, "confirmed");
-    const targetBefore = await conn.getAccountInfo(newEpoch);
+    // Prefund above the rent-exempt minimum for an empty system account but
+    // below the EpochRecord rent, so the anchor path must top up / allocate / assign.
+    const rentMin = await conn.getMinimumBalanceForRentExemption(154);
+    const emptyRentMin = await conn.getMinimumBalanceForRentExemption(0);
+    const prefundLamports = 1_000_000;
+    assert.isTrue(prefundLamports > emptyRentMin, "prefund must keep the empty system account rent-exempt");
+    assert.isTrue(prefundLamports < rentMin, "prefund must be below EpochRecord rent");
+    const prefundSig = await conn.requestAirdrop(newEpoch, prefundLamports);
+    await conn.confirmTransaction(prefundSig, "finalized");
+    let targetBefore = await conn.getAccountInfo(newEpoch, "confirmed");
+    for (let i = 0; !targetBefore && i < 40; i++) {
+      await sleep(250);
+      targetBefore = await conn.getAccountInfo(newEpoch, "confirmed");
+    }
     assert.isNotNull(targetBefore, "prefunded epoch PDA missing");
     assert.equal(targetBefore!.owner.toBase58(), SystemProgram.programId.toBase58());
     assert.equal(targetBefore!.data.length, 0);
-    assert.equal(targetBefore!.lamports, 1);
-    // Poor payer: enough for the fee, not enough for the rent top-up.
+    assert.equal(targetBefore!.lamports, prefundLamports);
+    // Poor payer: enough for the fee and rent-exempt as an empty account,
+    // but not enough for the EpochRecord rent top-up.
     const poor = Keypair.generate();
-    const poorAirdrop = await conn.requestAirdrop(poor.publicKey, 500_000);
-    await conn.confirmTransaction(poorAirdrop, "confirmed");
+    const poorAirdrop = await conn.requestAirdrop(poor.publicKey, 1_000_000);
+    await conn.confirmTransaction(poorAirdrop, "finalized");
     const poorBefore = BigInt(await conn.getBalance(poor.publicKey));
+    assert.isAbove(Number(poorBefore), 0, "poor payer must be funded");
+    assert.isTrue(
+      poorBefore < BigInt(rentMin - prefundLamports),
+      "poor payer must be unable to pay the rent top-up"
+    );
 
     const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch, payerOverride: poor, leafCount: 0 });
     assert.isFalse(res.ok, "expected failure");
@@ -5656,7 +5672,7 @@ describe("pulsar_settlement", () => {
       "target must remain system-owned (no partial initialization)"
     );
     assert.equal(info!.data.length, 0, "no data may be written on failure");
-    assert.equal(info!.lamports, 1, "no rent may be transferred on failure");
+    assert.equal(info!.lamports, prefundLamports, "no rent may be transferred on failure");
   });
 
 
