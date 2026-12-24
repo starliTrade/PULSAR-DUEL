@@ -23,7 +23,7 @@ new deposits and new match reservations (Guardian or 3 of 5 Admins; unpause 3 of
 5 Admins). Freeze blocks only outgoing payouts (normal withdrawal and emergency
 exit) for the affected account. On-chain `settle_match` independently enforces
 the Section 5.1 economics. Deposit atomically raises `available` and `seq`.
-`reserve_match` enforces stake tiers. Signer threshold is 3 of 3. Timing
+`reserve_match` enforces stake tiers. Signer threshold is 2 of 3. Timing
 constants are locked. Legacy `withdraw(kind=0)` is not production-callable.
 
 Design principle (locked): **Maximum Freedom × Maximum Security.**
@@ -80,7 +80,7 @@ Out of scope (and not implied by this document):
 | Admin control | Multisig (vault, program, signer set) |
 | Commission | 2% of the pool on a win, 0 on a draw |
 | Stakes | 1 / 2 / 5 / 10 USDC |
-| Signer threshold | 3 of 3 threshold signers |
+| Signer threshold | 2 of 3 threshold signers |
 | Pause | Blocks new deposits and new match reservations; Guardian or 3 of 5 Admins; unpause 3 of 5 Admins |
 | Freeze | Blocks only outgoing payouts for the affected account |
 | Locked timing | Exit timeout 3,600 s; admin timelock 7 days; signer overlap 24 h; receipt clock tolerance 60 s; R1–R4 hold max 72 h; rolling 30-day max 144 h |
@@ -98,7 +98,7 @@ Out of scope (and not implied by this document):
 | Liability | What the operator owes a user: user balance + locked stake in an open match |
 | Liability root | Merkle root over all user balances and sequence numbers at an epoch |
 | Epoch record | On-chain, append-only record of one epoch (root, totals, event-log head) |
-| Receipt | Payout order for one match or one balance withdrawal, signed by the three threshold signers |
+| Receipt | Payout order for one match or one balance withdrawal, signed by two independent threshold signers |
 | Account state | On-chain record per wallet: sequence number `seq` and last applied balance |
 | `seq` | Monotonic sequence number of a wallet's ledger balance; shared by normal and exit payouts |
 | Transcript | Hash-chained record of a match: consents, acknowledged moves, timeouts with absence proofs, result |
@@ -389,7 +389,7 @@ re-serialisation, invalidates the signatures.
   timing, so a reissued receipt (new nonce, new expiry) is accepted when
   its identity matches. Draw requires exactly two payouts, one per player,
   in canonical order: `player_a` then `player_b`.
-- The program checks: threshold signatures (3 of 3) against the stored signer set,
+- The program checks: threshold signatures (2 of 3) against the stored signer set,
   `mint`, expiry (`now ≤ expiry` with a small clock tolerance), payee bound
   to claim seeds, per-receipt bound (7.3), targeted-freeze state of the
   claim/account, pause state, and claim PDA unused.
@@ -400,7 +400,7 @@ re-serialisation, invalidates the signatures.
 - The server ledger also dedupes by `(kind, id, payee)`. The on-chain PDA
   is the final authority; a ledger bug cannot pay twice.
 - A payout runs together with one account state transition (8.6), signed
-  by the same three signers. The receipt fixes `(kind, id, nonce, payee,
+  by the same two signers. The receipt fixes `(kind, id, nonce, payee,
   amount, transcript_hash)`; the transition fixes `(prev_seq, seq,
   prev_balance, new_balance)`. One receipt cannot be applied to a
   different balance state.
@@ -413,11 +413,11 @@ The program enforces only rules that come from the game or from safety:
   legal match payout under the locked stakes and fee, 5.1). This bounds one
   match receipt only; it is not a cap on a user's balance or withdrawal.
 - **Payee binding:** funds go only to the wallet named in the receipt.
-- **Threshold signatures:** each receipt carries three signatures, one from each of the three current
-  threshold signers (3 of 3), with separate keys in separate KMS/HSM
-  instances. Each signer first applies the attestation rule in 7.5 and 7.6.
-  The signer set is set by the 3-of-5 multisig. A receipt is valid only when
-  all three signatures verify against one active signer set.
+- **Threshold signatures:** each receipt carries two signatures from two
+  independent signers (settlement service and risk service, 2-of-3 scheme
+  proposed). Each signer first applies the attestation rule in 7.5 and
+  7.6. The signer set is set by the multisig. A receipt is valid only when
+  two distinct signatures verify against one active signer set.
 - **No other caps:** no per-user daily limit, no per-epoch outflow cap, no
   amount-based delay, no manual approval.
 
@@ -522,13 +522,15 @@ and it does not mean *"the match was fair"*.
 
 ### 7.6 Signer independence
 
-Three signatures protect funds only if the three signers fail independently.
+Two signatures protect funds only if the two signers fail independently.
+The two signatures must come from two distinct authorized signers; one signer
+cannot count twice.
 Required properties of the signer set:
 
 - **Separate keys and custody:** each of the three signer keys lives in its
   own KMS/HSM, in a separate cloud account with a separate administrator.
   No credential, backup or recovery path is shared between any two signers.
-- **Separate operations:** no single person can make three signers sign. Key
+- **Separate operations:** no single person can make two signers sign. Key
   ceremonies use dual control. Signer-set changes need the 3-of-5 multisig
   and the upgrade timelock.
 - **Separate implementations:** at least two verifier implementations,
@@ -538,13 +540,12 @@ Required properties of the signer set:
   a precondition for a receipt.
 - **No manual override:** a signer has no "sign anyway" button. A failed
   check opens a dispute, not a bypass.
-- **No fallback:** all three signers must sign. There is no two-of-three
-  fallback. If one signer is unavailable, no receipt can be signed; the
-  incident is handled by dispute and recovery, not by lowering the threshold.
+- **Backup signer:** the third signer runs the same checks and acts when
+  one signer is unavailable. Any two of three can pay.
 - **Public trail:** every signature, refusal and freeze is logged with the
   transcript hash. Signer-rate anomalies alert the other signers.
 
-Limit, stated openly: if all three signers are compromised at the same
+Limit, stated openly: if two of the three signers are compromised at the same
 time, or one operator runs all three with shared administration, the
 threshold gives no protection against that operator. Whether the signers
 are separate legal entities is part of the open signer-set item (Section
@@ -578,10 +579,10 @@ legal basis:
 
 - **Program-owned vault:** no human key can move user funds. USDC leaves the
   vault only through a valid receipt, or through the exit path.
-- **Threshold receipts (3 of 3):** all three independent signers, with
-  separate keys in separate KMS/HSM instances, must sign every receipt. Each
-  signer first replays the signed transcript (7.5, 7.6). One or two keys or
-  services are not enough to pay.
+- **Threshold receipts (2-of-3):** two independent signers, with separate
+  keys in separate KMS/HSM instances, must sign every receipt. Each signer
+  first replays the signed transcript (7.5, 7.6). One key or one service
+  is not enough to pay.
 - **Multisig for admin:** program upgrade, signer-set changes and fee
   sweeps need the 3-of-5 multisig. Normal payouts need none of these.
 - **Monitoring on real signals:** alerts on duplicate claim attempts,
@@ -733,7 +734,7 @@ Each transition checks the stored state before it writes.
 | `settle_match(match)` | `MatchEscrow` open, receipt identity matches, both states match, `reserved >= stake` for both; no pause, exit-mode or freeze check; on-chain economics enforced | both `reserved -= stake`, winner/draw credits `available`, `seq += 1` each; `MatchEscrow` terminal; `FeeLiability` += computed fee |
 | `freeze` / `release` | 8.4 | writes or clears the freeze fields; freezes only outgoing payouts |
 
-**Normal path.** A payout is a state transition signed by the three-of-three threshold
+**Normal path.** A payout is a state transition signed by the two-of-three threshold
 signers. `credit` raises the balance with no transfer. `withdraw` pays
 `amount = prev_balance − balance` to the wallet and writes the new state;
 `amount` can be any value up to the whole `prev_balance`. A receipt (7.1)
@@ -858,7 +859,7 @@ balance if they want a serverless exit.
 |---|---|---|---|
 | A1 | Duplicate or re-serialised receipt | Claim PDA + nonce + ledger dedupe | None inside the program |
 | A2 | Forged receipt | Signature verify, stored signer set only | None without signer keys |
-| A3 | One signer key stolen | Threshold receipts (3 of 3), separate KMS/HSM, signer-rate alerts, targeted freeze | Needs all three keys; loss bounded by time to detection |
+| A3 | One signer key stolen | Threshold receipts (2-of-3), separate KMS/HSM, signer-rate alerts, targeted freeze | Needs two keys; loss bounded by time to detection |
 | A4 | Omitted user in root | On-chain deposit registry; non-inclusion + earlier inclusion proof | Needs the user or an auditor to check |
 | A5 | Inflated balance | Conservation I1–I2 and solvency check fail; ledger entries give evidence | Detection depends on publication checks |
 | A6 | Fake depositor used to hide funds | Fake liability raises `total_liabilities` without raising the vault | Fails solvency check |
@@ -919,9 +920,9 @@ Each criterion is testable and must have evidence before mainnet.
   including a balance above 19.60, pays in one request with no amount-based
   delay, no daily counter and no manual approval. Match count per user has
   no cap.
-- **AC-12 Key separation and threshold signatures.** All three receipt
-  signers are required; no single key and no pair of keys can release a
-  payout; the vault authority is a multisig and is not a receipt signer.
+- **AC-12 Key separation and threshold signatures.** The receipt signers
+  cannot move funds alone; no single key can release a payout; the vault
+  authority is a multisig and is not a receipt signer.
 - **AC-13 Targeted freeze.** A freeze needs an R1–R5 code and an evidence
   hash, blocks only the affected account's outgoing payouts (normal
   withdrawal and emergency exit), does not block deposit, new match
@@ -959,9 +960,9 @@ Each criterion is testable and must have evidence before mainnet.
   `Paid(w) + state.balance(w) = C(w)` holds; a stale leaf never pays less
   than `state.balance` or more than `C(w)`; a withdrawal after an exit
   claim starts from balance 0; a replayed receipt fails.
-- **AC-23 Signer independence.** The three signers of a receipt are shown to
+- **AC-23 Signer independence.** The two signers of a receipt are shown to
   have separate keys, separate KMS/HSM administration domains and separate
-  verifier implementations. No single credential or person can make three
+  verifier implementations. No single credential or person can make two
   signers sign. A refusal is logged.
 - **AC-24 Freeze bounds.** The program rejects a hold over 72 h for
   R1–R4, rejects a missing or reused evidence hash, rejects a code outside
@@ -993,7 +994,7 @@ grants no permission to hold or move user funds.
 Open design items:
 
 1. Independent adjudicator: body, selection, binding decisions, funding.
-2. Signer set: 3 of 3 is locked; organizational independence (separate
+2. Signer set: 2 of 3 is locked; organizational independence (separate
    legal entities versus separate systems under one operator) and
    production key custody remain open.
 3. Exit trigger parameters: locked at 3,600 seconds after the last valid

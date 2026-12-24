@@ -16,7 +16,7 @@ only for regression coverage and is marked obsolete for canonical
 settlement. The accepted economic and security model is unchanged.
 
 Revision 3 (Phase 4D-5B-0 policy lock): authoritative policy lock. Signer
-threshold is 3 of 3. Pause blocks `deposit` and `reserve_match` (Guardian or
+threshold is 2 of 3. Pause blocks `deposit` and `reserve_match` (Guardian or
 3 of 5 Admins; unpause 3 of 5 Admins). Freeze blocks only outgoing payouts
 (`withdraw` and `exit`) for the affected account. `settle_match`
 independently enforces the Section 5.1 economics. Deposit atomically raises
@@ -121,7 +121,7 @@ one-hour clock. The program does not count missed epochs. It compares
 
 There are two authorization forms:
 
-1. **Detached threshold authorization.** Three Ed25519 signatures over one
+1. **Detached threshold authorization.** Two Ed25519 signatures over one
    canonical message, checked by the Solana Ed25519 precompile in an earlier
    instruction of the same transaction. The program reads that instruction
    from the Instructions sysvar. The payer can be any account. This lets a
@@ -136,19 +136,20 @@ For detached authorization, the program checks:
 - the referenced authorization instruction is earlier than the current
   instruction;
 - its program ID is the Solana Ed25519 precompile program;
-- it contains exactly three signatures over the same message;
-- all three public keys are distinct and belong to the same active signer set;
+- it contains exactly two signatures over the same message;
+- both public keys are distinct and belong to the same active signer set;
 - the message starts with the expected prefix, the current program ID and
   `config.domain`, and parses with no trailing bytes.
 
 An invalid Ed25519 signature fails the precompile and the whole transaction.
-The program does not re-implement Ed25519 verification.
+The program does not re-implement Ed25519 verification. The two signatures must
+come from two distinct authorized signers; one signer cannot count twice.
 
 The threshold signatures cover the receipt body **and** the state change in
 one message. For `withdraw` this is the withdraw transition (plus a credit
 prefix when present); for `settle_match` it is both players' previous
 `(seq, available, reserved)` values under prefix `pulsar-settle-v1`.
-Settlement 7.2 requires the same three signers for the receipt and the
+Settlement 7.2 requires the same two signers for the receipt and the
 transition. One signature set over both avoids a second signature check and
 keeps the transaction inside Solana's size limit. A detached receipt-only
 signature is an open variant; it is not assumed here.
@@ -546,7 +547,7 @@ cannot be reopened; a new dispute needs a new ID.
 | Constant | Value | Meaning |
 |---|---|---|
 | `VERSION` | 1 | Account layout version |
-| `SIGNER_THRESHOLD` | 3 | Signatures per threshold operation (3 of 3) |
+| `SIGNER_THRESHOLD` | 2 | Signatures per threshold operation (2 of 3) |
 | `ADMIN_THRESHOLD` | 3 | Admin signers per admin operation |
 | `RISK_MAX_HOLD_SECS` | 259,200 | 72 hours |
 | `RISK_WINDOW_SECS` | 2,592,000 | 30 days |
@@ -578,7 +579,7 @@ tree version. This is a transaction-size bound, not a user limit.
 | Role | Power | Limits |
 |---|---|---|
 | Player wallet | `deposit`; `exit`; open/close own dispute; sign a `withdrawal`-kind payout transaction | Cannot move another wallet's funds |
-| Threshold signers (3 of 3) | `anchor_epoch`, `credit`, `withdraw` (legacy test-only match payout), `settle_match` | Must use all three keys from one active set |
+| Threshold signers (2 of 3) | `anchor_epoch`, `credit`, `withdraw` (legacy test-only match payout), `settle_match` | Must use two distinct keys from one active set |
 | One signer | First R1–R4 freeze; release R1–R4; apply R5; one of two signers for R1–R4 renewal and R5 document lift | Cannot move funds; cannot lift R5 alone |
 | Guardian | `pause`; open exit mode early; apply R5 | Cannot unpause; cannot close exit mode; cannot move funds |
 | Legal reviewer | Sign an R5 lift document | Key is outside signer set, admin set and guardian |
@@ -637,7 +638,7 @@ transaction. `open_exit_mode` mode 0 (timeout) needs no role.
 - Pause, freeze, exit mode and admin actions do not block `anchor_epoch`.
   Anchors do not block exit mode.
 
-Who can record a root: only the three threshold signers. The guardian, admin,
+Who can record a root: only two threshold signers. The guardian, admin,
 legal reviewer and wallet cannot record or replace a root.
 
 ### 6.1 If anchors stop
@@ -775,7 +776,7 @@ event_log_head [32]
 
 Checks:
 
-- three signatures from one active set (detached);
+- two signatures from one active set (detached);
 - `epoch == epoch_head.epoch + 1`, no overflow;
 - `prev_epoch == epoch_head.epoch`;
 - `prev_root == epoch_head.liability_root`;
@@ -815,7 +816,7 @@ new_balance u64
 
 Checks:
 
-- three signatures from one active set;
+- two signatures from one active set;
 - `prev_seq` and `prev_balance` equal the stored state, or `(0, 0)` when the
   account is absent;
 - `new_seq > prev_seq`;
@@ -905,7 +906,7 @@ Reason values: `1 = winner_payout`, `2 = draw_refund`, `3 = withdrawal`.
 
 Checks:
 
-- three signatures from one active set;
+- two signatures from one active set;
 - signed `wallet` equals the wallet account and a receipt payee;
 - `receipt_version == 1`; `receipt_len` equals the parsed receipt length; no
   trailing bytes;
@@ -990,7 +991,7 @@ Accounts: payer signer, config, `account_state_a` mutable,
 
 Data: `auth_ix_index u8`.
 
-Signed message (detached 3-of-3 Ed25519 authorization):
+Signed message (detached 2-of-3 Ed25519 authorization):
 
 ```
 "pulsar-settle-v1" (prefix, 17 bytes)
@@ -1013,8 +1014,8 @@ receipt). Reason values are `1 = winner_payout` and `2 = draw_refund`.
 Checks:
 
 - **authorization:** the referenced Ed25519 precompile instruction is earlier
-  than the current instruction; it contains exactly three signatures over the
-  same message with distinct public keys; all three keys belong to one active
+  than the current instruction; it contains exactly two signatures over the
+  same message with distinct public keys; both keys belong to one active
   signer set (current set, or previous set while
   `now_ts < previous_valid_until_ts`; mixed sets fail); the prefix, program ID
   and `config.domain` match.
@@ -1092,7 +1093,7 @@ Atomicity and replay protection:
 
 On-chain economic enforcement: the contract independently computes and
 enforces the Section 5.1 formulas from `stake`. It does not accept a receipt
-whose amounts or fee disagree with them, even if all three signers signed it.
+whose amounts or fee disagree with them, even if both signers signed it.
 It does not parse the gameplay transcript or verify that `result` matches
 gameplay; result correctness remains a signer and public-verifier attestation.
 The contract checks receipt structure, receipt-to-escrow identity, account
@@ -1509,7 +1510,7 @@ instruction. "Paid(w)" and "C(w)" are as defined in Settlement 8.6.
 | I7 | Exit follows the 8.6 payout rule: fresh leaf pays leaf balance; equal seq requires equal balance; stale leaf pays state balance. Payout 0 fails. |
 | I8 | `Paid(w) + state.balance(w) = C(w)` holds after every transition, where `C(w)` is the highest amount committed by an applied credit or the latest anchored leaf. No transition decreases it. |
 | I9 | Epoch records are append-only. `epoch = prev_epoch + 1`; `prev_root` chains to the prior root. The head moves only with a new epoch. |
-| I10 | Three distinct signers from one active 3-of-3 set authorize anchor, credit, withdraw and settle_match. Three distinct current admins authorize admin actions. No role key appears in another role. |
+| I10 | Two distinct signers from one active 2-of-3 set authorize anchor, credit, withdraw and settle_match. Three distinct current admins authorize admin actions. No role key appears in another role. |
 | I11 | Only R1–R5 freezes exist. R1–R4 time is bounded to 72 hours per hold and 144 hours per 30-day window. R5 is bounded by its order end or a lift document. Freeze moves no money. |
 | I12 | A freeze or release never changes `seq` or `balance`. A freeze blocks only outgoing payouts (`withdraw` and `exit`) from one account. It does not block deposit, `reserve_match`, `settle_match`, `credit`, `anchor_epoch` or admin recovery; settlement continues if a participant is frozen. |
 | I13 | Pause blocks `deposit` and `reserve_match` only. It never blocks `settle_match`, `credit`, `withdraw`, `exit`, anchor, freeze, release or admin. |
@@ -1700,7 +1701,7 @@ Setup: latest root leaf `(s, b)`, state `(s, b)`.
 
 Setup: both players funded with at least stake `S`; `reserve_match` for match
 `M` with stake `S`; win receipt for `M`, winner `A`, accepted economics
-`1.96S` payout and `0.04S` fee; valid 3-of-3 Ed25519 detached authorization
+`1.96S` payout and `0.04S` fee; valid 2-of-3 Ed25519 detached authorization
 with `pulsar-settle-v1`.
 
 1. First `settle_match` succeeds. AccountState A: `available += 1.96S`,
@@ -1730,7 +1731,7 @@ with `pulsar-settle-v1`.
    unchanged. A second `settle_match` for the draw fails E72.
 9. Wrong economics: a structurally valid receipt whose amounts or fee disagree
    with the Section 5.1 formulas fails `EconomicsMismatch` (E74), even with
-   valid 3-of-3 signatures. AccountStates, `MatchEscrow` and `FeeLiability`
+   valid 2-of-3 signatures. AccountStates, `MatchEscrow` and `FeeLiability`
    are unchanged.
 8. Legacy regression coverage: the `withdraw` match-payout path (kind 0)
    still creates the legacy `match_settlement` record and per-payee Claim PDA
@@ -1738,7 +1739,7 @@ with `pulsar-settle-v1`.
    and is not the canonical settlement path.
 
 The explicit on-chain economic enforcement applies: the contract checks
-receipt structure, signer authorization and the Section 5.1 formulas; the three
+receipt structure, signer authorization and the Section 5.1 formulas; the two
 threshold signers and the public verifier attest transcript and result
 correctness.
 
@@ -1807,7 +1808,7 @@ R5 lift rules.
    the state change. For `withdraw` it binds the withdraw transition (plus
    any credit prefix); for `settle_match` it binds both players' previous
    `(seq, available, reserved)` values under prefix `pulsar-settle-v1`. This
-   satisfies the same three signers for both the receipt and the transition. A
+   satisfies the same two signers for both the receipt and the transition. A
    receipt-only detached signature is an open variant.
 5. **Pause scope.** Pause blocks `deposit` and `reserve_match` only. It never
    blocks `settle_match`, `credit`, `withdraw`, `exit`, anchor, freeze, release
