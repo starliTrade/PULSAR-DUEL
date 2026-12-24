@@ -45,6 +45,10 @@ describe("initialize_security", () => {
   let vault: PublicKey;
   let vaultAuthority: PublicKey;
   let programData: PublicKey;
+  const [epochHeadPda, epochHeadBump] = PublicKey.findProgramAddressSync(
+    [Buffer.from("epoch_head")],
+    program.programId
+  );
 
   before(async () => {
     mint = await createMint(conn, payer, payer.publicKey, payer.publicKey, 6);
@@ -77,7 +81,7 @@ describe("initialize_security", () => {
     legalReviewer?: PublicKey;
     exitDelay?: number;
     timelock?: number;
-  }): Promise<{ ok: boolean; err: any }> {
+  }): Promise<{ ok: boolean; err: any; sig: string | null }> {
     const bs = opts.bootstrapAuthority ?? payer;
     const builder = program.methods
       .initialize(
@@ -103,15 +107,38 @@ describe("initialize_security", () => {
       });
     const signersArr = bs === payer ? [] : [bs];
     try {
-      await builder.signers(signersArr).rpc();
-      return { ok: true, err: null };
+      const sig = await builder.signers(signersArr).rpc();
+      return { ok: true, err: null, sig };
     } catch (e) {
-      return { ok: false, err: e };
+      return { ok: false, err: e, sig: null };
     }
   }
 
   function errName(e: any): string | undefined {
     return e?.error?.errorCode?.name ?? e?.errorCode?.name;
+  }
+
+  async function assertNoPartialInit(label: string) {
+    assert.isNull(
+      await conn.getAccountInfo(config),
+      `${label}: config must not be created`
+    );
+    assert.isNull(
+      await conn.getAccountInfo(epochHeadPda),
+      `${label}: epoch_head must not be partially initialized`
+    );
+  }
+
+  async function txMeta(sig: string) {
+    for (let i = 0; i < 40; i++) {
+      const tx = await conn.getTransaction(sig, {
+        commitment: "confirmed",
+        maxSupportedTransactionVersion: 0,
+      });
+      if (tx) return tx;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    assert.fail(`transaction not found: ${sig}`);
   }
 
   // ---------- rejection: wrong program account ----------
@@ -125,7 +152,7 @@ describe("initialize_security", () => {
       name === "InvalidPda" || String(r.err?.message ?? "").includes("InvalidPda"),
       `expected InvalidPda, got ${name} / ${r.err?.message}`
     );
-    assert.isNull(await conn.getAccountInfo(config), "config must not be created");
+    await assertNoPartialInit("wrong program account");
   });
 
   // ---------- rejection: wrong ProgramData PDA ----------
@@ -138,7 +165,7 @@ describe("initialize_security", () => {
       name === "InvalidPda" || String(r.err?.message ?? "").includes("InvalidPda"),
       `expected InvalidPda, got ${name} / ${r.err?.message}`
     );
-    assert.isNull(await conn.getAccountInfo(config));
+    await assertNoPartialInit("failed init");
   });
 
   // ---------- rejection: incorrect bootstrap signer ----------
@@ -152,7 +179,7 @@ describe("initialize_security", () => {
       name === "InitAuthority" || String(r.err?.message ?? "").includes("InitAuthority"),
       `expected InitAuthority, got ${name} / ${r.err?.message}`
     );
-    assert.isNull(await conn.getAccountInfo(config));
+    await assertNoPartialInit("failed init");
   });
 
   // ---------- rejection: default pubkeys ----------
@@ -166,7 +193,7 @@ describe("initialize_security", () => {
       name === "BadSigners" || String(r.err?.message ?? "").includes("BadSigners"),
       `expected BadSigners, got ${name}`
     );
-    assert.isNull(await conn.getAccountInfo(config));
+    await assertNoPartialInit("failed init");
   });
 
   it("Init: duplicate financial signers rejected (BadSigners)", async () => {
@@ -178,7 +205,7 @@ describe("initialize_security", () => {
       name === "BadSigners" || String(r.err?.message ?? "").includes("BadSigners"),
       `expected BadSigners, got ${name}`
     );
-    assert.isNull(await conn.getAccountInfo(config));
+    await assertNoPartialInit("failed init");
   });
 
   it("Init: default admin pubkey rejected (BadAdmins)", async () => {
@@ -190,7 +217,7 @@ describe("initialize_security", () => {
       name === "BadAdmins" || String(r.err?.message ?? "").includes("BadAdmins"),
       `expected BadAdmins, got ${name}`
     );
-    assert.isNull(await conn.getAccountInfo(config));
+    await assertNoPartialInit("failed init");
   });
 
   it("Init: duplicate admin keys rejected (BadAdmins)", async () => {
@@ -208,7 +235,7 @@ describe("initialize_security", () => {
       name === "BadAdmins" || String(r.err?.message ?? "").includes("BadAdmins"),
       `expected BadAdmins, got ${name}`
     );
-    assert.isNull(await conn.getAccountInfo(config));
+    await assertNoPartialInit("failed init");
   });
 
   it("Init: default guardian rejected (BadGuardian)", async () => {
@@ -219,7 +246,7 @@ describe("initialize_security", () => {
       name === "BadGuardian" || String(r.err?.message ?? "").includes("BadGuardian"),
       `expected BadGuardian, got ${name}`
     );
-    assert.isNull(await conn.getAccountInfo(config));
+    await assertNoPartialInit("failed init");
   });
 
   it("Init: default legal reviewer rejected (BadLegalReviewer)", async () => {
@@ -231,7 +258,7 @@ describe("initialize_security", () => {
         String(r.err?.message ?? "").includes("BadLegalReviewer"),
       `expected BadLegalReviewer, got ${name}`
     );
-    assert.isNull(await conn.getAccountInfo(config));
+    await assertNoPartialInit("failed init");
   });
 
   // ---------- rejection: role conflicts ----------
@@ -244,7 +271,7 @@ describe("initialize_security", () => {
       name === "RoleConflict" || String(r.err?.message ?? "").includes("RoleConflict"),
       `expected RoleConflict, got ${name}`
     );
-    assert.isNull(await conn.getAccountInfo(config));
+    await assertNoPartialInit("failed init");
   });
 
   it("Init: legal reviewer overlapping admin rejected (RoleConflict)", async () => {
@@ -255,7 +282,7 @@ describe("initialize_security", () => {
       name === "RoleConflict" || String(r.err?.message ?? "").includes("RoleConflict"),
       `expected RoleConflict, got ${name}`
     );
-    assert.isNull(await conn.getAccountInfo(config));
+    await assertNoPartialInit("failed init");
   });
 
   it("Init: bootstrap signer overlapping operational role rejected (RoleConflict)", async () => {
@@ -267,7 +294,7 @@ describe("initialize_security", () => {
       name === "RoleConflict" || String(r.err?.message ?? "").includes("RoleConflict"),
       `expected RoleConflict, got ${name}`
     );
-    assert.isNull(await conn.getAccountInfo(config));
+    await assertNoPartialInit("failed init");
   });
 
   // ---------- rejection: security params ----------
@@ -281,7 +308,7 @@ describe("initialize_security", () => {
         String(r.err?.message ?? "").includes("InvalidParameter"),
       `expected InvalidParameter, got ${name}`
     );
-    assert.isNull(await conn.getAccountInfo(config));
+    await assertNoPartialInit("failed init");
   });
 
   it("Init: invalid exit delay above max rejected (InvalidParameter)", async () => {
@@ -293,7 +320,7 @@ describe("initialize_security", () => {
         String(r.err?.message ?? "").includes("InvalidParameter"),
       `expected InvalidParameter, got ${name}`
     );
-    assert.isNull(await conn.getAccountInfo(config));
+    await assertNoPartialInit("failed init");
   });
 
   it("Init: timelock below 604800 rejected (AdminTimelock)", async () => {
@@ -304,7 +331,7 @@ describe("initialize_security", () => {
       name === "AdminTimelock" || String(r.err?.message ?? "").includes("AdminTimelock"),
       `expected AdminTimelock, got ${name}`
     );
-    assert.isNull(await conn.getAccountInfo(config));
+    await assertNoPartialInit("failed init");
   });
 
   // ---------- rejection: zero domain ----------
@@ -317,21 +344,38 @@ describe("initialize_security", () => {
       name === "BadDomain" || String(r.err?.message ?? "").includes("BadDomain"),
       `expected BadDomain, got ${name}`
     );
-    assert.isNull(await conn.getAccountInfo(config));
+    await assertNoPartialInit("failed init");
   });
 
   // ---------- success ----------
 
-  it("Init: valid independent roles succeed and config is correct", async () => {
-    const [epochHeadPda] = PublicKey.findProgramAddressSync(
-      [Buffer.from("epoch_head")],
-      program.programId
-    );
-    // Prefund the EpochHead PDA before initialize to prove prefund-safety.
-    const airdropSig = await conn.requestAirdrop(epochHeadPda, 1);
+  it("EpochHead: prefunded system-owned PDA initializes correctly and config is correct", async () => {
+    // Dedicated EpochHead prefunding test: start from a system-owned, zero-data
+    // PDA prefunded above rent and verify the complete initialization state.
+    const epochHeadRentMin = await conn.getMinimumBalanceForRentExemption(114);
+    const prefundExcess = 5000;
+    const prefundLamports = epochHeadRentMin + prefundExcess;
+    const airdropSig = await conn.requestAirdrop(epochHeadPda, prefundLamports);
     await conn.confirmTransaction(airdropSig, "confirmed");
+
+    const preInfo = await conn.getAccountInfo(epochHeadPda);
+    assert.isNotNull(preInfo, "prefunded epoch_head account missing");
+    assert.equal(
+      preInfo!.owner.toBase58(),
+      SystemProgram.programId.toBase58(),
+      "prefunded epoch_head must be system-owned"
+    );
+    assert.equal(preInfo!.data.length, 0, "prefunded epoch_head must have zero data");
+    assert.equal(preInfo!.lamports, prefundLamports, "prefunded lamports");
+
+    const beforeTs = Math.floor(Date.now() / 1000);
     const r = await initCall({});
+    const afterTs = Math.floor(Date.now() / 1000);
     assert.isTrue(r.ok, `init failed: ${r.err?.message}`);
+    assert.isNotNull(r.sig, "init transaction signature missing");
+    const initTx = await txMeta(r.sig!);
+    assert.isNull(initTx.meta?.err, "init transaction must succeed");
+
     const info = await conn.getAccountInfo(config);
     assert.isNotNull(info, "config account missing");
     assert.equal(info!.data.length, 751, "config must be exactly 751 bytes");
@@ -339,12 +383,51 @@ describe("initialize_security", () => {
 
     const epochHeadInfo = await conn.getAccountInfo(epochHeadPda);
     assert.isNotNull(epochHeadInfo, "epoch_head account missing");
-    assert.equal(epochHeadInfo!.owner.toBase58(), program.programId.toBase58(), "epoch_head owner");
+    assert.equal(
+      epochHeadInfo!.owner.toBase58(),
+      program.programId.toBase58(),
+      "epoch_head ownership must transition to the program"
+    );
     assert.equal(epochHeadInfo!.data.length, 114, "epoch_head must be exactly 114 bytes");
+    assert.equal(
+      epochHeadInfo!.lamports,
+      epochHeadRentMin + prefundExcess,
+      "epoch_head final balance must be rent-exempt and retain excess prefunding"
+    );
+    assert.isAtLeast(
+      epochHeadInfo!.lamports,
+      epochHeadRentMin,
+      "epoch_head must be rent-exempt"
+    );
+    const [canonicalHeadPda, canonicalHeadBump] = PublicKey.findProgramAddressSync(
+      [Buffer.from("epoch_head")],
+      program.programId
+    );
+    assert.equal(canonicalHeadPda.toBase58(), epochHeadPda.toBase58());
     const eh = await program.account.epochHead.fetch(epochHeadPda);
-    assert.equal(eh.version, 1);
-    assert.equal(eh.epoch.toNumber(), 0);
-    assert.deepEqual(Array.from(eh.liabilityRoot), Array.from(EMPTY_ROOT));
+    assert.equal(eh.version, 1, "epoch_head.version");
+    assert.equal(eh.bump, epochHeadBump, "epoch_head bump must be canonical");
+    assert.equal(eh.bump, canonicalHeadBump, "epoch_head bump must match canonical PDA");
+    assert.equal(eh.epoch.toNumber(), 0, "epoch_head.epoch");
+    assert.deepEqual(Array.from(eh.liabilityRoot), Array.from(EMPTY_ROOT), "epoch_head.liability_root");
+    assert.equal(eh.leafCount.toNumber(), 0, "epoch_head.leaf_count");
+    assert.equal(eh.totalLiabilities.toNumber(), 0, "epoch_head.total_liabilities");
+    assert.deepEqual(Array.from(eh.eventLogHead), Array(32).fill(0), "epoch_head.event_log_head");
+    assert.isNotNull(initTx.blockTime, "init transaction blockTime missing");
+    assert.equal(
+      eh.closedAt.toNumber(),
+      initTx.blockTime!,
+      "epoch_head.closed_at must equal the initialization Clock timestamp"
+    );
+    assert.isTrue(
+      eh.closedAt.toNumber() >= beforeTs - 5 && eh.closedAt.toNumber() <= afterTs + 5,
+      `epoch_head.closed_at ${eh.closedAt.toNumber()} outside initialization window [${beforeTs - 5}, ${afterTs + 5}]`
+    );
+    assert.equal(
+      eh.slot.toNumber(),
+      initTx.slot,
+      "epoch_head.slot must equal the initialization runtime slot"
+    );
 
     const cfg = await program.account.config.fetch(config);
     assert.equal(cfg.version, 2);
@@ -391,8 +474,12 @@ describe("initialize_security", () => {
 
   // ---------- reinitialization ----------
 
-  it("Init: reinitialization rejected", async () => {
-    // config now exists; calling init again must fail
+  it("Init: reinitialization rejected and EpochHead unchanged", async () => {
+    const ehBeforeInfo = await conn.getAccountInfo(epochHeadPda);
+    assert.isNotNull(ehBeforeInfo, "epoch_head account missing before reinit");
+    const ehBeforeData = Buffer.from(ehBeforeInfo!.data);
+    const ehBeforeLamports = ehBeforeInfo!.lamports;
+    // config and epoch_head exist; calling init again must fail
     const r = await initCall({});
     assert.isFalse(r.ok, "reinitialization must fail");
     // Anchor init failure surfaces as an error mentioning already in use / allocated
@@ -408,5 +495,23 @@ describe("initialize_security", () => {
     const info = await conn.getAccountInfo(config);
     assert.isNotNull(info);
     assert.equal(info!.data.length, 751);
+    // EpochHead unchanged and still initialized only once
+    const ehAfterInfo = await conn.getAccountInfo(epochHeadPda);
+    assert.isNotNull(ehAfterInfo, "epoch_head account missing after reinit");
+    assert.equal(
+      ehAfterInfo!.owner.toBase58(),
+      program.programId.toBase58(),
+      "epoch_head owner unchanged after reinit"
+    );
+    assert.equal(ehAfterInfo!.data.length, 114, "epoch_head length unchanged after reinit");
+    assert.equal(ehAfterInfo!.lamports, ehBeforeLamports, "epoch_head lamports unchanged after reinit");
+    assert.deepEqual(
+      Buffer.from(ehAfterInfo!.data),
+      ehBeforeData,
+      "epoch_head data unchanged after reinit"
+    );
+    const eh = await program.account.epochHead.fetch(epochHeadPda);
+    assert.equal(eh.version, 1);
+    assert.equal(eh.epoch.toNumber(), 0);
   });
 });

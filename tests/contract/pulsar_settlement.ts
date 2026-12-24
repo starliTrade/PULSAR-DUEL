@@ -5509,7 +5509,9 @@ describe("pulsar_settlement", () => {
         const resp = await conn.getSignatureStatuses([sig], { searchTransactionHistory: true });
         const st = resp.value[0];
         if (st && (st.err || st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) {
-          if (st.err) throw new Error(JSON.stringify(st.err));
+          if (st.err) {
+            return { ok: false, err: st.err, sig, epoch, newEpoch };
+          }
           return { ok: true, err: null, sig, epoch, newEpoch };
         }
         await sleep(250);
@@ -5589,21 +5591,72 @@ describe("pulsar_settlement", () => {
     assert.equal(info!.lamports, rentMin + excess);
   });
 
-  it("Epoch: insufficient payer balance fails", async () => {
+  it("Epoch: insufficient payer balance fails and rolls back completely", async () => {
     const epoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber() + 1;
     const newEpoch = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
     const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
-    // prefund 1 lamport
-    const __as = await conn.requestAirdrop(newEpoch, 1); await conn.confirmTransaction(__as, "confirmed");
-    // poor payer
+    const ehBefore = await accountData(EPOCH_HEAD_PDA, "epoch_head");
+    // Prefund 1 lamport so the anchor path must top up / allocate / assign.
+    const prefundSig = await conn.requestAirdrop(newEpoch, 1);
+    await conn.confirmTransaction(prefundSig, "confirmed");
+    const targetBefore = await conn.getAccountInfo(newEpoch);
+    assert.isNotNull(targetBefore, "prefunded epoch PDA missing");
+    assert.equal(targetBefore!.owner.toBase58(), SystemProgram.programId.toBase58());
+    assert.equal(targetBefore!.data.length, 0);
+    assert.equal(targetBefore!.lamports, 1);
+    // Poor payer: enough for the fee, not enough for the rent top-up.
     const poor = Keypair.generate();
-    const __poorAs = await conn.requestAirdrop(poor.publicKey, 500_000); await conn.confirmTransaction(__poorAs, "confirmed");
+    const poorAirdrop = await conn.requestAirdrop(poor.publicKey, 500_000);
+    await conn.confirmTransaction(poorAirdrop, "confirmed");
+    const poorBefore = BigInt(await conn.getBalance(poor.publicKey));
+
     const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch, payerOverride: poor, leafCount: 0 });
     assert.isFalse(res.ok, "expected failure");
+    assert.isNotNull(res.sig, "failed anchor transaction must have a signature");
+
+    // Confirm the expected on-chain failure.
+    const txInfo = await txMeta(res.sig!);
+    assert.isNotNull(txInfo.meta?.err, "transaction must fail on chain");
+    const logs = (txInfo.meta?.logMessages ?? []).join("\n").toLowerCase();
+    const failureText = `${JSON.stringify(txInfo.meta?.err)}\n${logs}`.toLowerCase();
+    assert.isTrue(
+      failureText.includes("insufficient") ||
+        failureText.includes("resultwithnegativelamports") ||
+        failureText.includes("\"custom\":1") ||
+        failureText.includes("\"custom\": 1"),
+      `expected insufficient funds failure, got ${JSON.stringify(txInfo.meta?.err)}. logs:\n${logs}`
+    );
+    assert.equal(txPayerKey(txInfo), poor.publicKey.toBase58(), "fee payer");
+
+    // Balance rollback: only the transaction fee leaves the payer.
+    const eb = await exactTxBalances(res.sig!);
+    assert.equal(BigInt(txInfo.meta!.fee), eb.fee, "meta fee must match raw balances fee");
+    assert.isTrue(eb.fee > 0n, "fee must be positive");
+    assert.equal(eb.pre[0] - eb.post[0], eb.fee, "payer must lose exactly the transaction fee");
+    assert.deepEqual(
+      eb.post.slice(1),
+      eb.pre.slice(1),
+      "no other account may gain or lose lamports (no rent transfer)"
+    );
+    const poorAfter = BigInt(await conn.getBalance(poor.publicKey));
+    assert.equal(poorBefore - poorAfter, eb.fee, "payer balance rollback accounting for fee");
+
+    // EpochHead must be completely unchanged.
+    const ehAfter = await accountData(EPOCH_HEAD_PDA, "epoch_head");
+    assert.deepEqual(ehAfter, ehBefore, "epoch_head data must be unchanged");
     const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
     assert.equal(afterEpoch, beforeEpoch, "epoch head advanced");
+
+    // No partially initialized program-owned account or orphaned rent.
     const info = await conn.getAccountInfo(newEpoch);
-    if (info) assert.equal(info.data.length, 0, "partial account created");
+    assert.isNotNull(info, "prefunded target must still exist as a system account");
+    assert.equal(
+      info!.owner.toBase58(),
+      SystemProgram.programId.toBase58(),
+      "target must remain system-owned (no partial initialization)"
+    );
+    assert.equal(info!.data.length, 0, "no data may be written on failure");
+    assert.equal(info!.lamports, 1, "no rent may be transferred on failure");
   });
 
 
@@ -5778,12 +5831,15 @@ describe("pulsar_settlement", () => {
 
   // ---------- Event verification ----------
 
-  it("Epoch event: EpochAnchored emitted with matching fields", async () => {
-    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+  it("Epoch event: EpochAnchored emitted with all fields matching record and runtime", async () => {
+    const headBefore = await program.account.epochHead.fetch(EPOCH_HEAD_PDA);
+    const beforeEpoch = headBefore.epoch.toNumber();
+    const beforeHeadRoot = Buffer.from(headBefore.liabilityRoot);
     const leafCount = 7;
     const totalLiabilities = 7000;
     const eventLogHead = Buffer.alloc(32, 0xcc);
     const liabilityRoot = Buffer.alloc(32, 0xdd);
+    const beforeTs = Math.floor(Date.now() / 1000);
     const res = await anchorAttempt({
       authSigners: [signers[0], signers[1]],
       leafCount,
@@ -5791,20 +5847,72 @@ describe("pulsar_settlement", () => {
       totalLiabilities,
       eventLogHead,
     });
+    const afterTs = Math.floor(Date.now() / 1000);
     assert.isTrue(res.ok, `anchor failed: ${res.err?.message}`);
-    const txInfo = await conn.getTransaction(res.sig!, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
-    const logs = txInfo!.meta!.logMessages!;
+    assert.isNotNull(res.sig, "anchor transaction signature missing");
+
+    // Real confirmed transaction, real logs, no mocked events.
+    const txInfo = await txMeta(res.sig!);
+    assert.isNull(txInfo.meta?.err, "anchor transaction must succeed on chain");
+    const logs = txInfo.meta?.logMessages ?? [];
     const parser = new anchor.EventParser(program.programId, new anchor.BorshCoder(program.idl));
     const events = Array.from(parser.parseLogs(logs));
-    const ev = events.find((e: any) => e.name === "epochAnchored");
-    assert.isDefined(ev, `EpochAnchored event not found; got ${events.map((e: any) => e.name).join(",")}`);
-    const data = (ev as any).data;
-    assert.equal(data.epoch.toString(), String(beforeEpoch + 1));
-    assert.equal(data.prevEpoch.toString(), String(beforeEpoch));
-    assert.deepEqual(Array.from(data.liabilityRoot), Array.from(liabilityRoot));
-    assert.equal(data.leafCount.toString(), String(leafCount));
-    assert.equal(data.totalLiabilities.toString(), String(totalLiabilities));
-    assert.deepEqual(Array.from(data.eventLogHead), Array.from(eventLogHead));
+    const epochEvents = events.filter((e: any) => e.name === "epochAnchored");
+    assert.equal(
+      epochEvents.length,
+      1,
+      `expected exactly one epochAnchored event; got ${events.map((e: any) => e.name).join(",")}`
+    );
+    const data = (epochEvents[0] as any).data;
+
+    // Committed on-chain record and head for the same epoch.
+    const rec = decodeEpochRecord(await accountData(res.newEpoch, "epoch_record"));
+    const headAfter = await program.account.epochHead.fetch(EPOCH_HEAD_PDA);
+    assert.equal(rec.version, 1);
+    assert.deepEqual(Array.from(rec.prevRoot), Array.from(beforeHeadRoot));
+
+    // epoch
+    assert.isTrue(BN.isBN(data.epoch), "event.epoch type");
+    assert.equal(data.epoch.toString(), String(beforeEpoch + 1), "event.epoch");
+    assert.equal(data.epoch.toString(), rec.epoch.toString(), "event.epoch equals record.epoch");
+    assert.equal(data.epoch.toString(), headAfter.epoch.toString(), "event.epoch equals head.epoch");
+    // prev_epoch
+    assert.isTrue(BN.isBN(data.prevEpoch), "event.prev_epoch type");
+    assert.equal(data.prevEpoch.toString(), String(beforeEpoch), "event.prev_epoch");
+    assert.equal(data.prevEpoch.toString(), rec.prevEpoch.toString(), "event.prev_epoch equals record.prev_epoch");
+    // liability_root
+    assert.deepEqual(Array.from(data.liabilityRoot), Array.from(liabilityRoot), "event.liability_root");
+    assert.deepEqual(Array.from(data.liabilityRoot), Array.from(rec.liabilityRoot), "event.liability_root equals record.liability_root");
+    assert.deepEqual(Array.from(data.liabilityRoot), Array.from(headAfter.liabilityRoot), "event.liability_root equals head.liability_root");
+    // leaf_count
+    assert.isTrue(BN.isBN(data.leafCount), "event.leaf_count type");
+    assert.equal(data.leafCount.toString(), String(leafCount), "event.leaf_count");
+    assert.equal(data.leafCount.toString(), rec.leafCount.toString(), "event.leaf_count equals record.leaf_count");
+    assert.equal(data.leafCount.toString(), headAfter.leafCount.toString(), "event.leaf_count equals head.leaf_count");
+    // total_liabilities
+    assert.isTrue(BN.isBN(data.totalLiabilities), "event.total_liabilities type");
+    assert.equal(data.totalLiabilities.toString(), String(totalLiabilities), "event.total_liabilities");
+    assert.equal(data.totalLiabilities.toString(), rec.totalLiabilities.toString(), "event.total_liabilities equals record.total_liabilities");
+    assert.equal(data.totalLiabilities.toString(), headAfter.totalLiabilities.toString(), "event.total_liabilities equals head.total_liabilities");
+    // event_log_head
+    assert.deepEqual(Array.from(data.eventLogHead), Array.from(eventLogHead), "event.event_log_head");
+    assert.deepEqual(Array.from(data.eventLogHead), Array.from(rec.eventLogHead), "event.event_log_head equals record.event_log_head");
+    assert.deepEqual(Array.from(data.eventLogHead), Array.from(headAfter.eventLogHead), "event.event_log_head equals head.event_log_head");
+    // slot
+    assert.isTrue(BN.isBN(data.slot), "event.slot type");
+    assert.equal(data.slot.toNumber(), txInfo.slot, "event.slot equals confirmed transaction slot");
+    assert.equal(data.slot.toString(), rec.slot.toString(), "event.slot equals record.slot");
+    assert.equal(data.slot.toString(), headAfter.slot.toString(), "event.slot equals head.slot");
+    // ts
+    assert.isTrue(BN.isBN(data.ts), "event.ts type");
+    assert.isNotNull(txInfo.blockTime, "anchor transaction blockTime missing");
+    assert.equal(data.ts.toNumber(), txInfo.blockTime!, "event.ts equals runtime clock timestamp");
+    assert.equal(data.ts.toString(), rec.closedAt.toString(), "event.ts equals record.closed_at");
+    assert.equal(data.ts.toString(), headAfter.closedAt.toString(), "event.ts equals head.closed_at");
+    assert.isTrue(
+      data.ts.toNumber() >= beforeTs - 5 && data.ts.toNumber() <= afterTs + 5,
+      `event.ts ${data.ts.toNumber()} outside runtime window [${beforeTs - 5}, ${afterTs + 5}]`
+    );
   });
 
 
