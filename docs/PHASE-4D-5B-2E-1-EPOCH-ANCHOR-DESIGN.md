@@ -28,14 +28,16 @@ Verdict: **ACCEPT WITH EXPLICIT LIMITATIONS** (see Section 15).
 
 Remediation (Phase 4D-5B-2E-1R): prefunded-PDA denial-of-service vulnerability
 addressed in Section 8.1; `lamports == 0` gate removed in favor of a prefund-safe
-creation routine; EpochHead `init` confirmed prefund-safe under Anchor 0.31.3.
+creation routine; EpochHead `init` confirmed prefund-safe under the locked Anchor 0.31.3 (Cargo.toml constraint 0.31.1).
 
 ## 2. Verified branch and starting HEAD
 
 - Repository: `starliTrade/PULSAR-DUEL`.
 - Worktree: `verify-worktree`.
 - Branch: `verify/phase-4d-4-audit` (verified; not switched).
-- Starting HEAD: `efd78418fb68b58a73b5cc90bd8a07dd34083bfc` (verified).
+- Original design phase starting HEAD: `efd78418fb68b58a73b5cc90bd8a07dd34083bfc` (verified).
+- Prefunded-PDA remediation phase starting HEAD: `27d075212f81dcb5efc8401990a9a657ba72a52e` (verified).
+- Current document revision HEAD before this task: `1c4df81bafb518deb1e6ad6aa5cc5bf24348081e` (verified).
 - Working tree before this task: clean tracked tree; only untracked build artifacts
   (`.anchor/`, `target/`, `test-ledger/`). No tracked file changes.
 - No source code, tests, configuration or generated files were modified by this task.
@@ -393,7 +395,10 @@ The existing `create_pda` helper uses only system `create_account` and therefore
 
 ### 8.1.7 EpochHead initialization (Anchor `init`) audit
 
-Anchor version in this repository: 0.31.3 (`Cargo.lock`). Anchor's generated `init`
+Anchor version in this repository: `programs/pulsar_settlement/Cargo.toml` declares
+`anchor-lang = "0.31.1"` as a compatible dependency constraint; `Cargo.lock`
+resolves `anchor-lang` to exactly `0.31.3`. The inspected codegen behavior is
+therefore attributed to the locked 0.31.3 version. Anchor's generated `init`
 constraint code (`generate_create_account`) handles a prefunded PDA as follows:
 
 - It reads `__current_lamports = field.lamports()`.
@@ -504,7 +509,7 @@ Threats and mitigations:
 - **Stale prev_root linkage:** `prev_root == head.liability_root` and
   `prev_epoch == head.epoch`.
 - **Wrong PDA / account substitution:** re-derive and `require_keys_eq!`.
-- **Reinitialization of epoch PDA:** lamports == 0 check + system owner check.
+- **Reinitialization or prefunded Epoch PDA:** canonical PDA derivation and identity check; system program ownership for a prefunded, not-yet-created PDA; zero data length; runtime rent calculation and payer top-up when needed; PDA-signed allocate and assign; program-owned or non-empty accounts rejected; no `lamports == 0` requirement (Section 8.1).
 - **Orphaned account on failure:** Solana atomicity.
 - **Concurrent double anchor:** serialized + epoch-number check.
 - **Replay of signed message:** epoch no longer next.
@@ -770,7 +775,7 @@ including the prefunded-PDA denial-of-service remediation (Section 8.1). The
 remediation removes the `lamports == 0` gate and specifies a prefund-safe creation
 routine with owner/data validation, rent top-up, allocate and assign, checked
 arithmetic, and full atomicity. EpochHead initialization via Anchor `init` is
-confirmed prefund-safe by inspection of Anchor 0.31.3 codegen.
+confirmed prefund-safe by inspection of the locked Anchor 0.31.3 codegen.
 
 Limitations: runtime verification is pending (no implementation yet, local SBF
 toolchain unavailable, event content not asserted, emergency exit/freeze not
