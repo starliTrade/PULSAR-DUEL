@@ -100,11 +100,20 @@ jobs:
         if: always()
         run: |
           if [ -f validator.pid ]; then kill $(cat validator.pid) 2>/dev/null || true; fi
-          wait $(cat validator.pid) 2>/dev/null || true
+          for i in $(seq 1 30); do
+            if ! kill -0 $(cat validator.pid) 2>/dev/null; then break; fi
+            sleep 1
+          done
+          kill -9 $(cat validator.pid) 2>/dev/null || true
+          pkill -f solana-test-validator 2>/dev/null || true
+          sleep 5
+          rm -f validator.pid
 
       - name: Start local validator with fixtures (pass 2)
         run: |
           export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          pkill -f solana-test-validator 2>/dev/null || true
+          sleep 5
           rm -rf test-ledger
           solana-test-validator --reset --ledger test-ledger \
             --upgradeable-program 3UfkM42kEKmuKG4fnPXQExaT3MipqNoA58FLX1wQPGaG target/deploy/pulsar_settlement.so "$HOME/.config/solana/id.json" \
