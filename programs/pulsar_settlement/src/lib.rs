@@ -1,6 +1,6 @@
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::{
-    ed25519_program, system_instruction, sysvar::instructions as instructions_sysvar,
+    bpf_loader_upgradeable, ed25519_program, system_instruction, sysvar::instructions as instructions_sysvar,
 };
 use anchor_spl::associated_token::get_associated_token_address;
 use anchor_spl::token::{self, Mint, Token, TokenAccount, TransferChecked};
@@ -12,6 +12,16 @@ pub const MAX_MATCH_PAYOUT: u64 = 19_600_000;
 pub const RECEIPT_CLOCK_TOLERANCE_SECS: i64 = 60;
 pub const SIGNER_THRESHOLD: usize = 2;
 
+#[cfg(test)]
+mod config_size_tests {
+    use super::*;
+
+    #[test]
+    fn config_v2_size_is_743() {
+        assert_eq!(Config::SIZE, 743);
+    }
+}
+
 #[program]
 pub mod pulsar_settlement {
     use super::*;
@@ -20,8 +30,56 @@ pub mod pulsar_settlement {
         ctx: Context<Initialize>,
         domain: [u8; 32],
         signers: [Pubkey; 3],
+        admin_keys: [Pubkey; 5],
+        guardian: Pubkey,
+        legal_reviewer: Pubkey,
+        exit_delay_secs: u64,
+        admin_timelock_secs: i64,
     ) -> Result<()> {
-        // distinct non-zero signers
+        // Bootstrap authority must equal the current ProgramData upgrade authority.
+        require_keys_eq!(ctx.accounts.program.key(), crate::ID, ErrorCode::InvalidPda);
+        require!(ctx.accounts.program.executable, ErrorCode::Unauthorized);
+        require_keys_eq!(
+            *ctx.accounts.program.owner,
+            bpf_loader_upgradeable::id(),
+            ErrorCode::InvalidOwner
+        );
+
+        let (expected_program_data, _) =
+            Pubkey::find_program_address(&[crate::ID.as_ref()], &bpf_loader_upgradeable::id());
+        require_keys_eq!(
+            ctx.accounts.program_data.key(),
+            expected_program_data,
+            ErrorCode::InvalidPda
+        );
+        require_keys_eq!(
+            *ctx.accounts.program_data.owner,
+            bpf_loader_upgradeable::id(),
+            ErrorCode::InvalidOwner
+        );
+
+        let program_data = ctx.accounts.program_data.try_borrow_data()?;
+        let mut slice: &[u8] = &program_data;
+        let state = bpf_loader_upgradeable::UpgradeableLoaderState::try_deserialize_unchecked(
+            &mut slice,
+        )
+        .map_err(|_| ErrorCode::InitAuthority)?;
+        let upgrade_authority = match state {
+            bpf_loader_upgradeable::UpgradeableLoaderState::ProgramData {
+                upgrade_authority_address: Some(authority),
+                ..
+            } => authority,
+            _ => return Err(ErrorCode::InitAuthority.into()),
+        };
+        require_keys_eq!(
+            upgrade_authority,
+            ctx.accounts.bootstrap_authority.key(),
+            ErrorCode::InitAuthority
+        );
+
+        require!(domain != [0u8; 32], ErrorCode::BadDomain);
+
+        // Three distinct nonzero payout signers.
         for s in signers.iter() {
             require!(*s != Pubkey::default(), ErrorCode::BadSigners);
         }
@@ -29,10 +87,46 @@ pub mod pulsar_settlement {
             signers[0] != signers[1] && signers[0] != signers[2] && signers[1] != signers[2],
             ErrorCode::BadSigners
         );
-        require!(domain != [0u8; 32], ErrorCode::BadDomain);
+
+        // Five distinct nonzero Admins.
+        for a in admin_keys.iter() {
+            require!(*a != Pubkey::default(), ErrorCode::BadAdmins);
+        }
+        for i in 0..admin_keys.len() {
+            for j in (i + 1)..admin_keys.len() {
+                require!(admin_keys[i] != admin_keys[j], ErrorCode::BadAdmins);
+            }
+        }
+
+        require!(guardian != Pubkey::default(), ErrorCode::BadGuardian);
+        require!(legal_reviewer != Pubkey::default(), ErrorCode::BadLegalReviewer);
+        require!(
+            ctx.accounts.bootstrap_authority.key() != Pubkey::default(),
+            ErrorCode::BadBootstrapAuthority
+        );
+
+        // Pairwise disjoint operational roles and bootstrap authority.
+        let mut roles = Vec::new();
+        roles.push(ctx.accounts.bootstrap_authority.key());
+        for s in signers.iter() {
+            roles.push(*s);
+        }
+        for a in admin_keys.iter() {
+            roles.push(*a);
+        }
+        roles.push(guardian);
+        roles.push(legal_reviewer);
+        for i in 0..roles.len() {
+            for j in (i + 1)..roles.len() {
+                require!(roles[i] != roles[j], ErrorCode::RoleConflict);
+            }
+        }
+
+        require!(exit_delay_secs >= 1 && exit_delay_secs <= 2_592_000, ErrorCode::InvalidParameter);
+        require!(admin_timelock_secs >= 604_800, ErrorCode::AdminTimelock);
 
         let config = &mut ctx.accounts.config;
-        config.version = 1;
+        config.version = 2;
         config.bump = ctx.bumps.config;
         config.domain = domain;
         config.mint = ctx.accounts.mint.key();
@@ -43,11 +137,28 @@ pub mod pulsar_settlement {
         config.decimals = ctx.accounts.mint.decimals;
         require!(config.decimals == 6, ErrorCode::BadMint);
         config.signer_set_version = 1;
+        config.previous_signer_set_version = 0;
         config.signers = signers;
         config.previous_signers = [Pubkey::default(); 3];
         config.previous_valid_until_ts = 0;
+        config.admin_keys = admin_keys;
+        config.guardian = guardian;
+        config.legal_reviewer = legal_reviewer;
         config.paused = false;
         config.exit_mode = false;
+        config.exit_opened_at = 0;
+        config.exit_opened_slot = 0;
+        config.exit_opened_by = Pubkey::default();
+        config.exit_delay_secs = exit_delay_secs;
+        config.admin_timelock_secs = admin_timelock_secs;
+        config.signer_overlap_secs = 86_400;
+        config.governance_version = 1;
+        config.proposal_nonce = 0;
+        config.pending_admin_hash = [0u8; 32];
+        config.pending_admin_action_type = 0;
+        config.pending_admin_eta_ts = 0;
+        config.pending_admin_expiry_ts = 0;
+        config.fee_liabilities = 0;
         Ok(())
     }
 
@@ -1309,8 +1420,13 @@ pub mod pulsar_settlement {
 pub struct Initialize<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
+    pub bootstrap_authority: Signer<'info>,
     #[account(init, payer = payer, space = 8 + Config::SIZE, seeds = [b"config"], bump)]
     pub config: Account<'info, Config>,
+    /// CHECK: executable program account validated in the instruction
+    pub program: UncheckedAccount<'info>,
+    /// CHECK: ProgramData PDA validated in the instruction
+    pub program_data: UncheckedAccount<'info>,
     /// CHECK: vault authority PDA
     #[account(seeds = [b"vault_authority"], bump)]
     pub vault_authority: UncheckedAccount<'info>,
@@ -1479,14 +1595,31 @@ pub struct Config {
     pub vault_authority_bump: u8,
     pub decimals: u8,
     pub signer_set_version: u32,
+    pub previous_signer_set_version: u32,
     pub signers: [Pubkey; 3],
     pub previous_signers: [Pubkey; 3],
     pub previous_valid_until_ts: i64,
+    pub admin_keys: [Pubkey; 5],
+    pub guardian: Pubkey,
+    pub legal_reviewer: Pubkey,
     pub paused: bool,
     pub exit_mode: bool,
+    pub exit_opened_at: i64,
+    pub exit_opened_slot: u64,
+    pub exit_opened_by: Pubkey,
+    pub exit_delay_secs: u64,
+    pub admin_timelock_secs: i64,
+    pub signer_overlap_secs: i64,
+    pub governance_version: u64,
+    pub proposal_nonce: u64,
+    pub pending_admin_hash: [u8; 32],
+    pub pending_admin_action_type: u8,
+    pub pending_admin_eta_ts: i64,
+    pub pending_admin_expiry_ts: i64,
+    pub fee_liabilities: u64,
 }
 impl Config {
-    pub const SIZE: usize = 370;
+    pub const SIZE: usize = 743;
 }
 
 #[account]
@@ -1977,4 +2110,22 @@ pub enum ErrorCode {
     MatchStateInvalid,
     #[msg("E73: exit mode active")]
     ExitModeActive,
+    #[msg("E14: init authority")]
+    InitAuthority,
+    #[msg("E02: invalid owner")]
+    InvalidOwner,
+    #[msg("E08: invalid parameter")]
+    InvalidParameter,
+    #[msg("E07: bad admins")]
+    BadAdmins,
+    #[msg("E07: bad guardian")]
+    BadGuardian,
+    #[msg("E07: bad legal reviewer")]
+    BadLegalReviewer,
+    #[msg("E07: bad bootstrap authority")]
+    BadBootstrapAuthority,
+    #[msg("E07: role conflict")]
+    RoleConflict,
+    #[msg("E62: admin timelock")]
+    AdminTimelock,
 }

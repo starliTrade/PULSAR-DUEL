@@ -205,11 +205,16 @@ describe("pulsar_settlement", () => {
   const conn = provider.connection;
 
   const signers = [Keypair.generate(), Keypair.generate(), Keypair.generate()];
+  const admins = [Keypair.generate(), Keypair.generate(), Keypair.generate(), Keypair.generate(), Keypair.generate()];
+  const guardian = Keypair.generate();
+  const legalReviewer = Keypair.generate();
   const domain = Buffer.alloc(32, 1);
+  const BPF_LOADER_UPGRADEABLE_PROGRAM_ID = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
   let mint: PublicKey;
   let vault: PublicKey;
   let config: PublicKey;
   let vaultAuthority: PublicKey;
+  let programData: PublicKey;
   let lut: AddressLookupTableAccount | null = null;
 
   // A withdraw transaction carries a detached Ed25519 instruction with two
@@ -967,12 +972,27 @@ describe("pulsar_settlement", () => {
       [Buffer.from("vault")],
       program.programId
     );
+    [programData] = PublicKey.findProgramAddressSync(
+      [program.programId.toBuffer()],
+      BPF_LOADER_UPGRADEABLE_PROGRAM_ID
+    );
     await setupLookupTable();
     await program.methods
-      .initialize(Array.from(domain) as number[], signers.map((s) => s.publicKey))
+      .initialize(
+        Array.from(domain) as number[],
+        signers.map((s) => s.publicKey),
+        admins.map((a) => a.publicKey),
+        guardian.publicKey,
+        legalReviewer.publicKey,
+        new BN(3600),
+        new BN(604800)
+      )
       .accountsPartial({
         payer: payer.publicKey,
+        bootstrapAuthority: payer.publicKey,
         config,
+        program: program.programId,
+        programData,
         vaultAuthority,
         vault,
         mint,
