@@ -5,6 +5,7 @@ import {
   Keypair,
   PublicKey,
   SystemProgram,
+  Transaction,
 } from "@solana/web3.js";
 import {
   TOKEN_PROGRAM_ID,
@@ -15,6 +16,10 @@ import { assert } from "chai";
 const BPF_LOADER_UPGRADEABLE_PROGRAM_ID = new PublicKey(
   "BPFLoaderUpgradeab1e11111111111111111111111"
 );
+const EMPTY_ROOT = Buffer.from([
+  0x0f, 0x81, 0xd6, 0xa3, 0x3f, 0xf4, 0x9a, 0xb5, 0x0e, 0x4f, 0xce, 0x89, 0xe3, 0xe0, 0x79, 0x59,
+  0xc2, 0x88, 0x76, 0x41, 0x1d, 0xb8, 0x50, 0x39, 0x6b, 0x58, 0x1f, 0x44, 0x4f, 0xf6, 0xe6, 0x1b,
+]);
 
 describe("initialize_security", () => {
   const provider = anchor.AnchorProvider.env();
@@ -318,12 +323,35 @@ describe("initialize_security", () => {
   // ---------- success ----------
 
   it("Init: valid independent roles succeed and config is correct", async () => {
+    const [epochHeadPda] = PublicKey.findProgramAddressSync(
+      [Buffer.from("epoch_head")],
+      program.programId
+    );
+    // Prefund the EpochHead PDA before initialize to prove prefund-safety.
+    await provider.sendAndConfirm(
+      new Transaction().add(
+        SystemProgram.transfer({
+          fromPubkey: payer.publicKey,
+          toPubkey: epochHeadPda,
+          lamports: 1,
+        })
+      )
+    );
     const r = await initCall({});
     assert.isTrue(r.ok, `init failed: ${r.err?.message}`);
     const info = await conn.getAccountInfo(config);
     assert.isNotNull(info, "config account missing");
     assert.equal(info!.data.length, 751, "config must be exactly 751 bytes");
     assert.equal(info!.owner.toBase58(), program.programId.toBase58(), "config owner");
+
+    const epochHeadInfo = await conn.getAccountInfo(epochHeadPda);
+    assert.isNotNull(epochHeadInfo, "epoch_head account missing");
+    assert.equal(epochHeadInfo!.owner.toBase58(), program.programId.toBase58(), "epoch_head owner");
+    assert.equal(epochHeadInfo!.data.length, 114, "epoch_head must be exactly 114 bytes");
+    const eh = await program.account.epochHead.fetch(epochHeadPda);
+    assert.equal(eh.version, 1);
+    assert.equal(eh.epoch.toNumber(), 0);
+    assert.deepEqual(Array.from(eh.liabilityRoot), Array.from(EMPTY_ROOT));
 
     const cfg = await program.account.config.fetch(config);
     assert.equal(cfg.version, 2);

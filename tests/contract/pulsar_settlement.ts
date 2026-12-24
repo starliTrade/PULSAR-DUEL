@@ -5333,4 +5333,479 @@ describe("pulsar_settlement", () => {
     await send(await compileV0([uIx], uSigners));
   });
 
+
+  // ============================================================
+  // Phase 4D-5B-2E-2: Epoch Anchoring runtime verification
+  // ============================================================
+
+  const EPOCH_HEAD_PDA = PublicKey.findProgramAddressSync(
+    [Buffer.from("epoch_head")],
+    program.programId
+  )[0];
+
+  const EMPTY_ROOT_ARR = [
+    0x0f, 0x81, 0xd6, 0xa3, 0x3f, 0xf4, 0x9a, 0xb5, 0x0e, 0x4f, 0xce, 0x89, 0xe3, 0xe0, 0x79, 0x59,
+    0xc2, 0x88, 0x76, 0x41, 0x1d, 0xb8, 0x50, 0x39, 0x6b, 0x58, 0x1f, 0x44, 0x4f, 0xf6, 0xe6, 0x1b,
+  ];
+
+  function decodeEpochRecord(data: Buffer) {
+    let o = 8;
+    const version = data.readUInt8(o); o += 1;
+    const bump = data.readUInt8(o); o += 1;
+    const epoch = data.readBigUInt64LE(o); o += 8;
+    const prevEpoch = data.readBigUInt64LE(o); o += 8;
+    const prevRoot = Buffer.from(data.subarray(o, o + 32)); o += 32;
+    const liabilityRoot = Buffer.from(data.subarray(o, o + 32)); o += 32;
+    const leafCount = data.readBigUInt64LE(o); o += 8;
+    const totalLiabilities = data.readBigUInt64LE(o); o += 8;
+    const eventLogHead = Buffer.from(data.subarray(o, o + 32)); o += 32;
+    const closedAt = data.readBigInt64LE(o); o += 8;
+    const slot = data.readBigUInt64LE(o); o += 8;
+    assert.equal(o, data.length, "EpochRecord length mismatch");
+    return { version, bump, epoch, prevEpoch, prevRoot, liabilityRoot, leafCount, totalLiabilities, eventLogHead, closedAt, slot };
+  }
+
+  function buildAnchorMsg(p: {
+    programId: PublicKey;
+    domain: Buffer;
+    epoch: number;
+    prevEpoch: number;
+    prevRoot: Buffer;
+    liabilityRoot: Buffer;
+    leafCount: number;
+    totalLiabilities: number;
+    eventLogHead: Buffer;
+  }): Buffer {
+    const b = Buffer.alloc(208);
+    let o = 0;
+    Buffer.from("pulsar-anchor-v1").copy(b, o); o += 16;
+    p.programId.toBuffer().copy(b, o); o += 32;
+    p.domain.copy(b, o); o += 32;
+    b.writeBigUInt64LE(BigInt(p.epoch), o); o += 8;
+    b.writeBigUInt64LE(BigInt(p.prevEpoch), o); o += 8;
+    p.prevRoot.copy(b, o); o += 32;
+    p.liabilityRoot.copy(b, o); o += 32;
+    b.writeBigUInt64LE(BigInt(p.leafCount), o); o += 8;
+    b.writeBigUInt64LE(BigInt(p.totalLiabilities), o); o += 8;
+    p.eventLogHead.copy(b, o); o += 32;
+    assert.equal(o, 208);
+    return b;
+  }
+
+  function buildEd25519IxCustom(pubkeys: Uint8Array[], messages: Buffer[], sigs: Uint8Array[]): TransactionInstruction {
+    const num = sigs.length;
+    // layout: header, sigs, pks, messages
+    let cursor = 2 + num * 14;
+    const sigOffs: number[] = [];
+    const pkOffs: number[] = [];
+    const msgOffs: number[] = [];
+    for (let i = 0; i < num; i++) {
+      sigOffs.push(cursor); cursor += 64;
+      pkOffs.push(cursor); cursor += 32;
+    }
+    for (let i = 0; i < num; i++) {
+      msgOffs.push(cursor); cursor += messages[i].length;
+    }
+    const total = cursor;
+    const buf = Buffer.alloc(total);
+    buf[0] = num;
+    buf[1] = 0;
+    let o = 2;
+    for (let i = 0; i < num; i++) {
+      buf.writeUInt16LE(sigOffs[i], o); o += 2;
+      buf.writeUInt16LE(0xffff, o); o += 2;
+      buf.writeUInt16LE(pkOffs[i], o); o += 2;
+      buf.writeUInt16LE(0xffff, o); o += 2;
+      buf.writeUInt16LE(msgOffs[i], o); o += 2;
+      buf.writeUInt16LE(messages[i].length, o); o += 2;
+      buf.writeUInt16LE(0xffff, o); o += 2;
+    }
+    for (let i = 0; i < num; i++) {
+      Buffer.from(sigs[i]).copy(buf, sigOffs[i]);
+      Buffer.from(pubkeys[i]).copy(buf, pkOffs[i]);
+      messages[i].copy(buf, msgOffs[i]);
+    }
+    return new TransactionInstruction({
+      keys: [],
+      programId: Ed25519Program.programId,
+      data: buf,
+    });
+  }
+
+  async function anchorAttempt(opts: {
+    authSigners: Keypair[];
+    epoch?: number;
+    prevEpoch?: number;
+    prevRoot?: Buffer;
+    liabilityRoot?: Buffer;
+    leafCount?: number;
+    totalLiabilities?: number;
+    eventLogHead?: Buffer;
+    tamper?: (m: Buffer) => Buffer;
+    authIxIndex?: number;
+    newEpochOverride?: PublicKey;
+    payerOverride?: Keypair;
+    customMessages?: Buffer[];
+  }): Promise<{ ok: boolean; err: any; sig: string | null; epoch: number; newEpoch: PublicKey }> {
+    const eh = await program.account.epochHead.fetch(EPOCH_HEAD_PDA);
+    const curEpoch = eh.epoch.toNumber();
+    const leafCount = opts.leafCount ?? 0;
+    const epoch = opts.epoch ?? curEpoch + 1;
+    const prevEpoch = opts.prevEpoch ?? curEpoch;
+    const prevRoot = opts.prevRoot ?? Buffer.from(eh.liabilityRoot);
+    const liabilityRoot = opts.liabilityRoot ?? (leafCount === 0 ? Buffer.from(EMPTY_ROOT_ARR) : Buffer.alloc(32, 0xaa));
+    const totalLiabilities = opts.totalLiabilities ?? (leafCount === 0 ? 0 : 1000);
+    const eventLogHead = opts.eventLogHead ?? Buffer.alloc(32, 0xbb);
+    let msg = buildAnchorMsg({
+      programId: program.programId,
+      domain: domain,
+      epoch,
+      prevEpoch,
+      prevRoot,
+      liabilityRoot,
+      leafCount,
+      totalLiabilities,
+      eventLogHead,
+    });
+    if (opts.tamper) msg = opts.tamper(msg);
+    const txPayer = opts.payerOverride ?? payer;
+    let edIx: TransactionInstruction;
+    if (opts.customMessages) {
+      const sigs = opts.authSigners.map((k, i) =>
+        ed25519.sign(opts.customMessages![i], k.secretKey.slice(0, 32))
+      );
+      edIx = buildEd25519IxCustom(
+        opts.authSigners.map((k) => k.publicKey.toBytes()),
+        opts.customMessages,
+        sigs
+      );
+    } else {
+      const sigs = opts.authSigners.map((k) => ed25519.sign(msg, k.secretKey.slice(0, 32)));
+      edIx = buildEd25519Ix(opts.authSigners.map((k) => k.publicKey.toBytes()), msg, sigs);
+    }
+    const newEpoch = opts.newEpochOverride ?? PublicKey.findProgramAddressSync(
+      [Buffer.from("epoch"), u64Buf(epoch)],
+      program.programId
+    )[0];
+    const ix = await (program.methods as any)
+      .anchorEpoch(opts.authIxIndex ?? 0)
+      .accountsPartial({
+        payer: txPayer.publicKey,
+        config,
+        epochHead: EPOCH_HEAD_PDA,
+        newEpoch,
+        systemProgram: SystemProgram.programId,
+        rent: SYSVAR_RENT_PUBKEY,
+        instructions: SYSVAR_INSTRUCTIONS,
+      })
+      .instruction();
+    const tx = new Transaction().add(edIx, ix);
+    tx.feePayer = txPayer.publicKey;
+    tx.recentBlockhash = (await conn.getLatestBlockhash()).blockhash;
+    tx.sign(txPayer);
+    try {
+      const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: true, maxRetries: 2 });
+      for (let i = 0; i < 80; i++) {
+        const resp = await conn.getSignatureStatuses([sig], { searchTransactionHistory: true });
+        const st = resp.value[0];
+        if (st && (st.err || st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) {
+          if (st.err) throw new Error(JSON.stringify(st.err));
+          return { ok: true, err: null, sig, epoch, newEpoch };
+        }
+        await sleep(250);
+      }
+      throw new Error("not confirmed");
+    } catch (e) {
+      return { ok: false, err: e, sig: null, epoch, newEpoch };
+    }
+  }
+
+  // ---------- A/B basic prefunding cases ----------
+
+  it("Epoch: zero-lamport PDA anchors and advances head", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], leafCount: 0 });
+    assert.isTrue(res.ok, `anchor failed: ${res.err?.message}`);
+    const info = await conn.getAccountInfo(res.newEpoch);
+    assert.isNotNull(info);
+    assert.equal(info!.owner.toBase58(), program.programId.toBase58());
+    assert.equal(info!.data.length, 154);
+    const rec = decodeEpochRecord(Buffer.from(info!.data));
+    assert.equal(rec.version, 1);
+    assert.equal(rec.epoch.toString(), String(beforeEpoch + 1));
+    assert.equal(rec.prevEpoch.toString(), String(beforeEpoch));
+    assert.deepEqual(Array.from(rec.prevRoot), Array.from((await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).liabilityRoot));
+    // check rent-exempt
+    const rentMin = await conn.getMinimumBalanceForRentExemption(154);
+    assert.equal(info!.lamports, rentMin);
+    const eh = await program.account.epochHead.fetch(EPOCH_HEAD_PDA);
+    assert.equal(eh.epoch.toNumber(), beforeEpoch + 1);
+  });
+
+  it("Epoch: one-lamport prefunding succeeds", async () => {
+    const epoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber() + 1;
+    const newEpoch = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
+    // prefund 1 lamport
+    await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: newEpoch, lamports: 1 })));
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch, leafCount: 0 });
+    assert.isTrue(res.ok, `anchor failed: ${res.err?.message}`);
+    const info = await conn.getAccountInfo(newEpoch);
+    const rentMin = await conn.getMinimumBalanceForRentExemption(154);
+    assert.equal(info!.lamports, rentMin);
+  });
+
+  it("Epoch: prefunding below rent minimum tops up", async () => {
+    const epoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber() + 1;
+    const newEpoch = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
+    const rentMin = await conn.getMinimumBalanceForRentExemption(154);
+    const prefund = Math.floor(rentMin / 2);
+    await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: newEpoch, lamports: prefund })));
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch, leafCount: 0 });
+    assert.isTrue(res.ok, `anchor failed: ${res.err?.message}`);
+    const info = await conn.getAccountInfo(newEpoch);
+    assert.equal(info!.lamports, rentMin);
+  });
+
+  it("Epoch: prefunding exactly at rent minimum succeeds", async () => {
+    const epoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber() + 1;
+    const newEpoch = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
+    const rentMin = await conn.getMinimumBalanceForRentExemption(154);
+    await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: newEpoch, lamports: rentMin })));
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch, leafCount: 0 });
+    assert.isTrue(res.ok, `anchor failed: ${res.err?.message}`);
+    const info = await conn.getAccountInfo(newEpoch);
+    assert.equal(info!.lamports, rentMin);
+  });
+
+  it("Epoch: prefunding above rent minimum retains excess", async () => {
+    const epoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber() + 1;
+    const newEpoch = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
+    const rentMin = await conn.getMinimumBalanceForRentExemption(154);
+    const excess = 5000;
+    await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: newEpoch, lamports: rentMin + excess })));
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch, leafCount: 0 });
+    assert.isTrue(res.ok, `anchor failed: ${res.err?.message}`);
+    const info = await conn.getAccountInfo(newEpoch);
+    assert.equal(info!.lamports, rentMin + excess);
+  });
+
+  it("Epoch: insufficient payer balance fails", async () => {
+    const epoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber() + 1;
+    const newEpoch = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    // prefund 1 lamport
+    await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: newEpoch, lamports: 1 })));
+    // poor payer
+    const poor = Keypair.generate();
+    await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: poor.publicKey, lamports: 500_000 })));
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch, payerOverride: poor, leafCount: 0 });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch, "epoch head advanced");
+    const info = await conn.getAccountInfo(newEpoch);
+    assert.equal(info!.data.length, 0, "partial account created");
+  });
+
+
+  // ---------- Authorization and integrity ----------
+
+  it("Epoch auth: two valid current signers succeed", async () => {
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], leafCount: 0 });
+    assert.isTrue(res.ok, `anchor failed: ${res.err?.message}`);
+  });
+
+  it("Epoch auth: duplicate signers fail", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[0]], leafCount: 0 });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  it("Epoch auth: unauthorized signers fail", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const a = Keypair.generate();
+    const b = Keypair.generate();
+    const res = await anchorAttempt({ authSigners: [a, b], leafCount: 0 });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  it("Epoch integrity: wrong program ID fails", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({
+      authSigners: [signers[0], signers[1]],
+      leafCount: 0,
+      tamper: (m) => { const c = Buffer.from(m); for (let i = 16; i < 48; i++) c[i] = 0; return c; },
+    });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  it("Epoch integrity: wrong domain fails", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({
+      authSigners: [signers[0], signers[1]],
+      leafCount: 0,
+      tamper: (m) => { const c = Buffer.from(m); for (let i = 48; i < 80; i++) c[i] = 0xff; return c; },
+    });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  it("Epoch integrity: wrong prefix fails", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({
+      authSigners: [signers[0], signers[1]],
+      leafCount: 0,
+      tamper: (m) => { const c = Buffer.from(m); Buffer.from("bad-prefix-here!!").copy(c, 0); return c; },
+    });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  it("Epoch integrity: invalid instruction index fails", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], leafCount: 0, authIxIndex: 99 });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  it("Epoch integrity: invalid message length fails", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({
+      authSigners: [signers[0], signers[1]],
+      leafCount: 0,
+      tamper: (m) => m.subarray(0, 100),
+    });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  it("Epoch integrity: trailing bytes fail", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({
+      authSigners: [signers[0], signers[1]],
+      leafCount: 0,
+      tamper: (m) => Buffer.concat([m, Buffer.from([0])]),
+    });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  it("Epoch integrity: skipped epoch fails", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch: beforeEpoch + 2, leafCount: 0 });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  it("Epoch integrity: incorrect previous root fails", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], leafCount: 0, prevRoot: Buffer.alloc(32, 0xff) });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  it("Epoch integrity: incorrect previous epoch fails", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], leafCount: 0, prevEpoch: beforeEpoch === 0 ? 99 : beforeEpoch - 1 });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  it("Epoch integrity: empty-tree valid case", async () => {
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], leafCount: 0, liabilityRoot: Buffer.from(EMPTY_ROOT_ARR), totalLiabilities: 0 });
+    assert.isTrue(res.ok, `anchor failed: ${res.err?.message}`);
+  });
+
+  it("Epoch integrity: empty-tree invalid root fails", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], leafCount: 0, liabilityRoot: Buffer.alloc(32, 0xaa), totalLiabilities: 0 });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  it("Epoch integrity: non-empty valid tree succeeds", async () => {
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], leafCount: 5, liabilityRoot: Buffer.alloc(32, 0xaa), totalLiabilities: 1000 });
+    assert.isTrue(res.ok, `anchor failed: ${res.err?.message}`);
+  });
+
+  it("Epoch integrity: leaf_count above maximum fails", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], leafCount: (1 << 24) + 1, liabilityRoot: Buffer.alloc(32, 0xaa), totalLiabilities: 1000 });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  // ---------- Operational ----------
+
+  it("Epoch operational: anchoring permitted while paused", async () => {
+    const g = [guardian];
+    const pIx = await program.methods.pause().accountsPartial({ config }).remainingAccounts(g.map((k: any) => ({ pubkey: k.publicKey, isSigner: true, isWritable: false }))).instruction();
+    await send(await compileV0([pIx], g));
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], leafCount: 0 });
+    assert.isTrue(res.ok, `anchor failed while paused: ${res.err?.message}`);
+    const uSigners = admins.slice(0, 3);
+    const uIx = await program.methods.unpause().accountsPartial({ config }).remainingAccounts(uSigners.map((k: any) => ({ pubkey: k.publicKey, isSigner: true, isWritable: false }))).instruction();
+    await send(await compileV0([uIx], uSigners));
+  });
+
+  it("Epoch operational: anchoring permitted while exit mode active", async () => {
+    const auth = signers[0];
+    const methods = program.methods as any;
+    const ix = await methods.setExitModeTest(true).accountsPartial({ config, authority: auth.publicKey }).instruction();
+    const tx = await compileV0([ix], [auth]);
+    await send(tx);
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], leafCount: 0 });
+    assert.isTrue(res.ok, `anchor failed while exit mode: ${res.err?.message}`);
+    const ix2 = await methods.setExitModeTest(false).accountsPartial({ config, authority: auth.publicKey }).instruction();
+    const tx2 = await compileV0([ix2], [auth]);
+    await send(tx2);
+  });
+
+  // ---------- Event verification ----------
+
+  it("Epoch event: EpochAnchored emitted with matching fields", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const leafCount = 7;
+    const totalLiabilities = 7000;
+    const eventLogHead = Buffer.alloc(32, 0xcc);
+    const liabilityRoot = Buffer.alloc(32, 0xdd);
+    const res = await anchorAttempt({
+      authSigners: [signers[0], signers[1]],
+      leafCount,
+      liabilityRoot,
+      totalLiabilities,
+      eventLogHead,
+    });
+    assert.isTrue(res.ok, `anchor failed: ${res.err?.message}`);
+    const txInfo = await conn.getTransaction(res.sig!, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+    const logs = txInfo!.meta!.logMessages!;
+    const parser = new anchor.EventParser(program.programId, new anchor.BorshCoder(program.idl));
+    const events = Array.from(parser.parseLogs(logs));
+    const ev = events.find((e: any) => e.name === "EpochAnchored");
+    assert.isNotNull(ev, "EpochAnchored event not found");
+    const data = (ev as any).data;
+    assert.equal(data.epoch.toString(), String(beforeEpoch + 1));
+    assert.equal(data.prevEpoch.toString(), String(beforeEpoch));
+    assert.deepEqual(Array.from(data.liabilityRoot), Array.from(liabilityRoot));
+    assert.equal(data.leafCount.toString(), String(leafCount));
+    assert.equal(data.totalLiabilities.toString(), String(totalLiabilities));
+    assert.deepEqual(Array.from(data.eventLogHead), Array.from(eventLogHead));
+  });
+
+
 });
