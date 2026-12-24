@@ -5600,7 +5600,8 @@ describe("pulsar_settlement", () => {
     // below the EpochRecord rent, so the anchor path must top up / allocate / assign.
     const rentMin = await conn.getMinimumBalanceForRentExemption(154);
     const emptyRentMin = await conn.getMinimumBalanceForRentExemption(0);
-    const prefundLamports = 1_000_000;
+    const prefundLamports = emptyRentMin + 10_000;
+    const topupNeeded = rentMin - prefundLamports;
     assert.isTrue(prefundLamports > emptyRentMin, "prefund must keep the empty system account rent-exempt");
     assert.isTrue(prefundLamports < rentMin, "prefund must be below EpochRecord rent");
     const prefundSig = await conn.requestAirdrop(newEpoch, prefundLamports);
@@ -5616,15 +5617,18 @@ describe("pulsar_settlement", () => {
     assert.equal(targetBefore!.lamports, prefundLamports);
     // Poor payer: enough for the fee and rent-exempt as an empty account,
     // but not enough for the EpochRecord rent top-up.
+    const poorAmount = emptyRentMin + 10_000;
+    assert.isTrue(poorAmount > 100_000, "poor payer must be able to pay the fee");
+    assert.isTrue(
+      poorAmount < topupNeeded,
+      "poor payer must be unable to pay the rent top-up"
+    );
     const poor = Keypair.generate();
-    const poorAirdrop = await conn.requestAirdrop(poor.publicKey, 1_000_000);
+    const poorAirdrop = await conn.requestAirdrop(poor.publicKey, poorAmount);
     await conn.confirmTransaction(poorAirdrop, "finalized");
     const poorBefore = BigInt(await conn.getBalance(poor.publicKey));
     assert.isAbove(Number(poorBefore), 0, "poor payer must be funded");
-    assert.isTrue(
-      poorBefore < BigInt(rentMin - prefundLamports),
-      "poor payer must be unable to pay the rent top-up"
-    );
+    assert.equal(poorBefore, BigInt(poorAmount), "poor payer funded amount");
 
     const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch, payerOverride: poor, leafCount: 0 });
     assert.isFalse(res.ok, "expected failure");
