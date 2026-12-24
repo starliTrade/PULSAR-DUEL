@@ -1319,22 +1319,69 @@ pub mod pulsar_settlement {
     }
 
     pub fn pause(ctx: Context<Pause>) -> Result<()> {
-        require!(
-            ctx.accounts.config.signers.contains(&ctx.accounts.authority.key()),
-            ErrorCode::Unauthorized
-        );
+        let config = &ctx.accounts.config;
+        // Reject unconfigured role keys defensively.
+        require!(config.guardian != Pubkey::default(), ErrorCode::BadGuardian);
+        for a in config.admin_keys.iter() {
+            require!(*a != Pubkey::default(), ErrorCode::BadAdmins);
+        }
+        // Count distinct actual transaction signers matching configured roles.
+        // Pause succeeds if the Guardian signs alone, or >=3 distinct Admins sign.
+        let mut guardian_present = false;
+        let mut admin_signers: Vec<Pubkey> = Vec::new();
+        for acc in ctx.remaining_accounts.iter() {
+            if !acc.is_signer {
+                continue;
+            }
+            let pk = acc.key();
+            if pk == config.guardian {
+                guardian_present = true;
+            } else if config.admin_keys.contains(&pk) && !admin_signers.contains(&pk) {
+                admin_signers.push(pk);
+            }
+            // All other signers (financial, legal, arbitrary) are ignored.
+        }
+        let authorized = guardian_present || admin_signers.len() >= 3;
+        require!(authorized, ErrorCode::Unauthorized);
+
         let config = &mut ctx.accounts.config;
         config.paused = true;
+        let clock = Clock::get()?;
+        emit!(Paused {
+            slot: clock.slot,
+            ts: clock.unix_timestamp,
+        });
         Ok(())
     }
 
     pub fn unpause(ctx: Context<Unpause>) -> Result<()> {
-        require!(
-            ctx.accounts.config.signers.contains(&ctx.accounts.authority.key()),
-            ErrorCode::Unauthorized
-        );
+        let config = &ctx.accounts.config;
+        require!(config.guardian != Pubkey::default(), ErrorCode::BadGuardian);
+        for a in config.admin_keys.iter() {
+            require!(*a != Pubkey::default(), ErrorCode::BadAdmins);
+        }
+        // Unpause requires >=3 distinct configured Admin signers.
+        // Guardian, financial signers, legal reviewer and arbitrary signers
+        // never count, even if present as transaction signers.
+        let mut admin_signers: Vec<Pubkey> = Vec::new();
+        for acc in ctx.remaining_accounts.iter() {
+            if !acc.is_signer {
+                continue;
+            }
+            let pk = acc.key();
+            if config.admin_keys.contains(&pk) && !admin_signers.contains(&pk) {
+                admin_signers.push(pk);
+            }
+        }
+        require!(admin_signers.len() >= 3, ErrorCode::Unauthorized);
+
         let config = &mut ctx.accounts.config;
         config.paused = false;
+        let clock = Clock::get()?;
+        emit!(Unpaused {
+            slot: clock.slot,
+            ts: clock.unix_timestamp,
+        });
         Ok(())
     }
 
@@ -1542,14 +1589,12 @@ pub struct SettleMatch<'info> {
 pub struct Pause<'info> {
     #[account(mut, seeds = [b"config"], bump = config.bump)]
     pub config: Account<'info, Config>,
-    pub authority: Signer<'info>,
 }
 
 #[derive(Accounts)]
 pub struct Unpause<'info> {
     #[account(mut, seeds = [b"config"], bump = config.bump)]
     pub config: Account<'info, Config>,
-    pub authority: Signer<'info>,
 }
 
 #[cfg(feature = "test-instructions")]
@@ -1757,6 +1802,18 @@ pub struct MatchSettled {
     pub match_id: [u8; 32],
     pub result: u8,
     pub fee: u64,
+    pub slot: u64,
+    pub ts: i64,
+}
+
+#[event]
+pub struct Paused {
+    pub slot: u64,
+    pub ts: i64,
+}
+
+#[event]
+pub struct Unpaused {
     pub slot: u64,
     pub ts: i64,
 }

@@ -3099,13 +3099,20 @@ describe("pulsar_settlement", () => {
     await send(await compileV0([createAtaIx(U.publicKey)]));
     await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ata, payer, 1_000_000);
-    // pause using a signer authority
-    const auth = signers[0];
-    const pauseIx = await program.methods.pause().accountsPartial({
-      config,
-      authority: auth.publicKey,
-    }).instruction();
-    const pauseTx = await compileV0([pauseIx], [auth]);
+    // pause using guardian (guardian alone is authorized)
+    const pauseSigners = [guardian];
+    const pauseIx = await program.methods
+      .pause()
+      .accountsPartial({ config })
+      .remainingAccounts(
+        pauseSigners.map((k) => ({
+          pubkey: k.publicKey,
+          isSigner: true,
+          isWritable: false,
+        }))
+      )
+      .instruction();
+    const pauseTx = await compileV0([pauseIx], pauseSigners);
     await send(pauseTx);
     const ix = await depositIx(U.publicKey, ata, 500_000);
     const tx = await compileV0([ix], [U]);
@@ -3117,12 +3124,20 @@ describe("pulsar_settlement", () => {
     assert.isNotNull(val.err, `expected failure. logs:\n${logs}`);
     const ce = decodeCustom(val.err);
     assert.equal(ce?.name, "Paused");
-    // unpause
-    const unpauseIx = await program.methods.unpause().accountsPartial({
-      config,
-      authority: auth.publicKey,
-    }).instruction();
-    const unpauseTx = await compileV0([unpauseIx], [auth]);
+    // unpause using 3 admins
+    const unpauseSigners = admins.slice(0, 3);
+    const unpauseIx = await program.methods
+      .unpause()
+      .accountsPartial({ config })
+      .remainingAccounts(
+        unpauseSigners.map((k) => ({
+          pubkey: k.publicKey,
+          isSigner: true,
+          isWritable: false,
+        }))
+      )
+      .instruction();
+    const unpauseTx = await compileV0([unpauseIx], unpauseSigners);
     await send(unpauseTx);
   });
 
@@ -3132,13 +3147,34 @@ describe("pulsar_settlement", () => {
     await send(await compileV0([createAtaIx(U.publicKey)]));
     await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
     await mintTo(conn, payer, mint, ata, payer, 1_000_000);
-    const auth = signers[1];
-    // ensure paused
-    const pauseIx = await program.methods.pause().accountsPartial({ config, authority: auth.publicKey }).instruction();
-    await send(await compileV0([pauseIx], [auth]));
-    // unpause
-    const unpauseIx = await program.methods.unpause().accountsPartial({ config, authority: auth.publicKey }).instruction();
-    await send(await compileV0([unpauseIx], [auth]));
+    // ensure paused (guardian)
+    const pauseSigners = [guardian];
+    const pauseIx = await program.methods
+      .pause()
+      .accountsPartial({ config })
+      .remainingAccounts(
+        pauseSigners.map((k) => ({
+          pubkey: k.publicKey,
+          isSigner: true,
+          isWritable: false,
+        }))
+      )
+      .instruction();
+    await send(await compileV0([pauseIx], pauseSigners));
+    // unpause (3 admins)
+    const unpauseSigners = admins.slice(0, 3);
+    const unpauseIx = await program.methods
+      .unpause()
+      .accountsPartial({ config })
+      .remainingAccounts(
+        unpauseSigners.map((k) => ({
+          pubkey: k.publicKey,
+          isSigner: true,
+          isWritable: false,
+        }))
+      )
+      .instruction();
+    await send(await compileV0([unpauseIx], unpauseSigners));
     const ix = await depositIx(U.publicKey, ata, 400_000);
     const tx = await compileV0([ix], [U]);
     for (const k of ix.keys) {
@@ -3150,7 +3186,13 @@ describe("pulsar_settlement", () => {
 
   it("Deposit: unauthorized pause/unpause rejected", async () => {
     const outsider = Keypair.generate();
-    const pauseIx = await program.methods.pause().accountsPartial({ config, authority: outsider.publicKey }).instruction();
+    const pauseIx = await program.methods
+      .pause()
+      .accountsPartial({ config })
+      .remainingAccounts([
+        { pubkey: outsider.publicKey, isSigner: true, isWritable: false },
+      ])
+      .instruction();
     const tx = await compileV0([pauseIx], [outsider]);
     const val = await simulate(tx);
     const logs = (val.logs ?? []).join("\n");
@@ -3936,9 +3978,19 @@ describe("pulsar_settlement", () => {
     const B = Keypair.generate();
     await fundPlayer(A, 2_000_000);
     await fundPlayer(B, 2_000_000);
-    const auth = signers[0];
-    const pauseIx = await program.methods.pause().accountsPartial({ config, authority: auth.publicKey }).instruction();
-    await send(await compileV0([pauseIx], [auth]));
+    const pauseSigners = [guardian];
+    const pauseIx = await program.methods
+      .pause()
+      .accountsPartial({ config })
+      .remainingAccounts(
+        pauseSigners.map((k) => ({
+          pubkey: k.publicKey,
+          isSigner: true,
+          isWritable: false,
+        }))
+      )
+      .instruction();
+    await send(await compileV0([pauseIx], pauseSigners));
     const matchId = id(0xaa);
     const { tx } = await reserveHelper(A, B, matchId, 1_000_000);
     const val = await simulate(tx);
@@ -3947,8 +3999,19 @@ describe("pulsar_settlement", () => {
     const ce = decodeCustom(val.err);
     assert.equal(ce?.name, "Paused");
     // unpause
-    const unpauseIx = await program.methods.unpause().accountsPartial({ config, authority: auth.publicKey }).instruction();
-    await send(await compileV0([unpauseIx], [auth]));
+    const unpauseSigners = admins.slice(0, 3);
+    const unpauseIx = await program.methods
+      .unpause()
+      .accountsPartial({ config })
+      .remainingAccounts(
+        unpauseSigners.map((k) => ({
+          pubkey: k.publicKey,
+          isSigner: true,
+          isWritable: false,
+        }))
+      )
+      .instruction();
+    await send(await compileV0([unpauseIx], unpauseSigners));
   });
 
   it("Reserve: exit mode rejected", async () => {
@@ -4704,12 +4767,19 @@ describe("pulsar_settlement", () => {
     await send(reserveTx);
     const s1 = await auditSnap(players, escrow);
 
-    const auth = signers[0];
+    const pauseSigners = [guardian];
     const pauseIx = await program.methods
       .pause()
-      .accountsPartial({ config, authority: auth.publicKey })
+      .accountsPartial({ config })
+      .remainingAccounts(
+        pauseSigners.map((k) => ({
+          pubkey: k.publicKey,
+          isSigner: true,
+          isWritable: false,
+        }))
+      )
       .instruction();
-    await send(await compileV0([pauseIx], [auth]));
+    await send(await compileV0([pauseIx], pauseSigners));
     try {
       // Deposit must fail with Paused and leave state/vault unchanged.
       const U = Keypair.generate();
@@ -4764,11 +4834,19 @@ describe("pulsar_settlement", () => {
       assert.equal(s3.states.A.available, 1_960_000n);
       assert.equal(s3.vault, s2.vault - 1_000_000n);
     } finally {
+      const unpauseSigners = admins.slice(0, 3);
       const unpauseIx = await program.methods
         .unpause()
-        .accountsPartial({ config, authority: auth.publicKey })
+        .accountsPartial({ config })
+        .remainingAccounts(
+          unpauseSigners.map((k) => ({
+            pubkey: k.publicKey,
+            isSigner: true,
+            isWritable: false,
+          }))
+        )
         .instruction();
-      await send(await compileV0([unpauseIx], [auth]));
+      await send(await compileV0([unpauseIx], unpauseSigners));
     }
   });
 
@@ -4979,6 +5057,280 @@ describe("pulsar_settlement", () => {
       assert.equal(s2.escrow!.status, 1);
       assert.isNull(await conn.getAccountInfo(pdaClaim(0, matchId, A.publicKey)));
     }
+  });
+
+
+  // ---------- Phase 5B-2C: Pause/Unpause authorization matrix ----------
+
+  async function pauseAttempt(signersToUse: Keypair[], isSignerFlags?: boolean[]): Promise<any> {
+    const metas = signersToUse.map((k, i) => ({
+      pubkey: k.publicKey,
+      isSigner: isSignerFlags ? !!isSignerFlags[i] : true,
+      isWritable: false,
+    }));
+    const ix = await program.methods
+      .pause()
+      .accountsPartial({ config })
+      .remainingAccounts(metas)
+      .instruction();
+    const tx = await compileV0([ix], signersToUse.filter((_, i) => (isSignerFlags ? isSignerFlags[i] : true)));
+    return { ix, tx };
+  }
+
+  async function unpauseAttempt(signersToUse: Keypair[], isSignerFlags?: boolean[]): Promise<any> {
+    const metas = signersToUse.map((k, i) => ({
+      pubkey: k.publicKey,
+      isSigner: isSignerFlags ? !!isSignerFlags[i] : true,
+      isWritable: false,
+    }));
+    const ix = await program.methods
+      .unpause()
+      .accountsPartial({ config })
+      .remainingAccounts(metas)
+      .instruction();
+    const tx = await compileV0([ix], signersToUse.filter((_, i) => (isSignerFlags ? isSignerFlags[i] : true)));
+    return { ix, tx };
+  }
+
+  function cfgPaused(): Promise<boolean> {
+    return program.account.config.fetch(config).then((c: any) => c.paused);
+  }
+
+  it("Pause auth: guardian alone succeeds", async () => {
+    const uSigners = admins.slice(0, 3);
+    const uIx = await program.methods.unpause().accountsPartial({ config }).remainingAccounts(uSigners.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([uIx], uSigners));
+    const { tx } = await pauseAttempt([guardian]);
+    await send(tx);
+    assert.equal(await cfgPaused(), true);
+    const cIx = await program.methods.unpause().accountsPartial({ config }).remainingAccounts(uSigners.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([cIx], uSigners));
+  });
+
+  it("Pause auth: 3 distinct admins succeed", async () => {
+    const a = admins.slice(0, 3);
+    const { tx } = await pauseAttempt(a);
+    await send(tx);
+    assert.equal(await cfgPaused(), true);
+    const uSigners = admins.slice(0, 3);
+    const uIx = await program.methods.unpause().accountsPartial({ config }).remainingAccounts(uSigners.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([uIx], uSigners));
+  });
+
+  it("Pause auth: 2 admins fail", async () => {
+    const a = admins.slice(0, 2);
+    const { tx } = await pauseAttempt(a);
+    const val = await simulate(tx);
+    assert.isNotNull(val.err);
+    assert.equal(decodeCustom(val.err)?.name, "Unauthorized");
+    assert.equal(await cfgPaused(), false);
+  });
+
+  it("Pause auth: 1 admin fails", async () => {
+    const a = [admins[0]];
+    const { tx } = await pauseAttempt(a);
+    const val = await simulate(tx);
+    assert.isNotNull(val.err);
+    assert.equal(decodeCustom(val.err)?.name, "Unauthorized");
+  });
+
+  it("Pause auth: guardian passed as non-signer fails", async () => {
+    const outsider = Keypair.generate();
+    const metas = [
+      { pubkey: guardian.publicKey, isSigner: false, isWritable: false },
+      { pubkey: outsider.publicKey, isSigner: true, isWritable: false },
+    ];
+    const ix = await program.methods.pause().accountsPartial({ config }).remainingAccounts(metas).instruction();
+    const tx = await compileV0([ix], [outsider]);
+    const val = await simulate(tx);
+    assert.isNotNull(val.err);
+    assert.equal(decodeCustom(val.err)?.name, "Unauthorized");
+  });
+
+  it("Pause auth: financial signer alone fails", async () => {
+    const { tx } = await pauseAttempt([signers[0]]);
+    const val = await simulate(tx);
+    assert.isNotNull(val.err);
+    assert.equal(decodeCustom(val.err)?.name, "Unauthorized");
+  });
+
+  it("Pause auth: legal reviewer alone fails", async () => {
+    const { tx } = await pauseAttempt([legalReviewer]);
+    const val = await simulate(tx);
+    assert.isNotNull(val.err);
+    assert.equal(decodeCustom(val.err)?.name, "Unauthorized");
+  });
+
+  it("Pause auth: unauthorized signer fails", async () => {
+    const outsider = Keypair.generate();
+    const { tx } = await pauseAttempt([outsider]);
+    const val = await simulate(tx);
+    assert.isNotNull(val.err);
+    assert.equal(decodeCustom(val.err)?.name, "Unauthorized");
+  });
+
+  it("Pause auth: duplicate admin cannot satisfy 3-of-5", async () => {
+    const a = [admins[0], admins[0], admins[0]];
+    const { tx } = await pauseAttempt(a);
+    const val = await simulate(tx);
+    assert.isNotNull(val.err);
+    assert.equal(decodeCustom(val.err)?.name, "Unauthorized");
+  });
+
+  it("Pause auth: already paused is idempotent", async () => {
+    const g = [guardian];
+    const pIx = await program.methods.pause().accountsPartial({ config }).remainingAccounts(g.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([pIx], g));
+    assert.equal(await cfgPaused(), true);
+    const pIx2 = await program.methods.pause().accountsPartial({ config }).remainingAccounts(g.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([pIx2], g));
+    assert.equal(await cfgPaused(), true);
+    const uSigners = admins.slice(0, 3);
+    const uIx = await program.methods.unpause().accountsPartial({ config }).remainingAccounts(uSigners.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([uIx], uSigners));
+  });
+
+  it("Pause auth: failed unauthorized pause leaves state unchanged", async () => {
+    const before = await program.account.config.fetch(config);
+    const outsider = Keypair.generate();
+    const { tx } = await pauseAttempt([outsider]);
+    const val = await simulate(tx);
+    assert.isNotNull(val.err);
+    const after = await program.account.config.fetch(config);
+    assert.equal(after.paused, before.paused);
+  });
+
+  it("Unpause auth: 3 distinct admins succeed", async () => {
+    const g = [guardian];
+    const pIx = await program.methods.pause().accountsPartial({ config }).remainingAccounts(g.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([pIx], g));
+    const a = admins.slice(0, 3);
+    const { tx } = await unpauseAttempt(a);
+    await send(tx);
+    assert.equal(await cfgPaused(), false);
+  });
+
+  it("Unpause auth: 2 admins fail", async () => {
+    const g = [guardian];
+    const pIx = await program.methods.pause().accountsPartial({ config }).remainingAccounts(g.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([pIx], g));
+    const a = admins.slice(0, 2);
+    const { tx } = await unpauseAttempt(a);
+    const val = await simulate(tx);
+    assert.isNotNull(val.err);
+    assert.equal(decodeCustom(val.err)?.name, "Unauthorized");
+    assert.equal(await cfgPaused(), true);
+    const uSigners = admins.slice(0, 3);
+    const uIx = await program.methods.unpause().accountsPartial({ config }).remainingAccounts(uSigners.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([uIx], uSigners));
+  });
+
+  it("Unpause auth: 1 admin fails", async () => {
+    const g = [guardian];
+    const pIx = await program.methods.pause().accountsPartial({ config }).remainingAccounts(g.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([pIx], g));
+    const a = [admins[0]];
+    const { tx } = await unpauseAttempt(a);
+    const val = await simulate(tx);
+    assert.isNotNull(val.err);
+    assert.equal(decodeCustom(val.err)?.name, "Unauthorized");
+    const uSigners = admins.slice(0, 3);
+    const uIx = await program.methods.unpause().accountsPartial({ config }).remainingAccounts(uSigners.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([uIx], uSigners));
+  });
+
+  it("Unpause auth: guardian alone fails", async () => {
+    const g = [guardian];
+    const pIx = await program.methods.pause().accountsPartial({ config }).remainingAccounts(g.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([pIx], g));
+    const { tx } = await unpauseAttempt([guardian]);
+    const val = await simulate(tx);
+    assert.isNotNull(val.err);
+    assert.equal(decodeCustom(val.err)?.name, "Unauthorized");
+    const uSigners = admins.slice(0, 3);
+    const uIx = await program.methods.unpause().accountsPartial({ config }).remainingAccounts(uSigners.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([uIx], uSigners));
+  });
+
+  it("Unpause auth: financial signers alone fail", async () => {
+    const g = [guardian];
+    const pIx = await program.methods.pause().accountsPartial({ config }).remainingAccounts(g.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([pIx], g));
+    const { tx } = await unpauseAttempt(signers.slice(0, 3));
+    const val = await simulate(tx);
+    assert.isNotNull(val.err);
+    assert.equal(decodeCustom(val.err)?.name, "Unauthorized");
+    const uSigners = admins.slice(0, 3);
+    const uIx = await program.methods.unpause().accountsPartial({ config }).remainingAccounts(uSigners.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([uIx], uSigners));
+  });
+
+  it("Unpause auth: legal reviewer alone fails", async () => {
+    const g = [guardian];
+    const pIx = await program.methods.pause().accountsPartial({ config }).remainingAccounts(g.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([pIx], g));
+    const { tx } = await unpauseAttempt([legalReviewer]);
+    const val = await simulate(tx);
+    assert.isNotNull(val.err);
+    assert.equal(decodeCustom(val.err)?.name, "Unauthorized");
+    const uSigners = admins.slice(0, 3);
+    const uIx = await program.methods.unpause().accountsPartial({ config }).remainingAccounts(uSigners.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([uIx], uSigners));
+  });
+
+  it("Unpause auth: unauthorized signers fail", async () => {
+    const g = [guardian];
+    const pIx = await program.methods.pause().accountsPartial({ config }).remainingAccounts(g.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([pIx], g));
+    const outsider = Keypair.generate();
+    const { tx } = await unpauseAttempt([outsider]);
+    const val = await simulate(tx);
+    assert.isNotNull(val.err);
+    assert.equal(decodeCustom(val.err)?.name, "Unauthorized");
+    const uSigners = admins.slice(0, 3);
+    const uIx = await program.methods.unpause().accountsPartial({ config }).remainingAccounts(uSigners.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([uIx], uSigners));
+  });
+
+  it("Unpause auth: duplicate admin cannot satisfy 3-of-5", async () => {
+    const g = [guardian];
+    const pIx = await program.methods.pause().accountsPartial({ config }).remainingAccounts(g.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([pIx], g));
+    const a = [admins[0], admins[0], admins[0]];
+    const { tx } = await unpauseAttempt(a);
+    const val = await simulate(tx);
+    assert.isNotNull(val.err);
+    assert.equal(decodeCustom(val.err)?.name, "Unauthorized");
+    const uSigners = admins.slice(0, 3);
+    const uIx = await program.methods.unpause().accountsPartial({ config }).remainingAccounts(uSigners.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([uIx], uSigners));
+  });
+
+  it("Unpause auth: already unpaused is idempotent", async () => {
+    const uSigners = admins.slice(0, 3);
+    const uIx = await program.methods.unpause().accountsPartial({ config }).remainingAccounts(uSigners.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([uIx], uSigners));
+    assert.equal(await cfgPaused(), false);
+    const uIx2 = await program.methods.unpause().accountsPartial({ config }).remainingAccounts(uSigners.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([uIx2], uSigners));
+    assert.equal(await cfgPaused(), false);
+  });
+
+  it("Pause scope: successful pause changes only paused state", async () => {
+    const before = await program.account.config.fetch(config);
+    const g = [guardian];
+    const pIx = await program.methods.pause().accountsPartial({ config }).remainingAccounts(g.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([pIx], g));
+    const after = await program.account.config.fetch(config);
+    assert.equal(after.paused, true);
+    assert.equal(before.paused, false);
+    assert.equal(after.governanceVersion.toNumber(), before.governanceVersion.toNumber());
+    assert.equal(after.signerOverlapSecs.toNumber(), before.signerOverlapSecs.toNumber());
+    assert.equal(after.adminTimelockSecs.toNumber(), before.adminTimelockSecs.toNumber());
+    assert.equal(after.exitDelaySecs.toNumber(), before.exitDelaySecs.toNumber());
+    const uSigners = admins.slice(0, 3);
+    const uIx = await program.methods.unpause().accountsPartial({ config }).remainingAccounts(uSigners.map(k=>({pubkey:k.publicKey,isSigner:true,isWritable:false}))).instruction();
+    await send(await compileV0([uIx], uSigners));
   });
 
 });
