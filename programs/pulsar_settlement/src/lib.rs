@@ -1,6 +1,7 @@
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::{
-    bpf_loader_upgradeable, ed25519_program, system_instruction, sysvar::instructions as instructions_sysvar,
+    bpf_loader_upgradeable, ed25519_program, system_instruction,
+    sysvar::instructions as instructions_sysvar,
 };
 use anchor_spl::associated_token::get_associated_token_address;
 use anchor_spl::token::{self, Mint, Token, TokenAccount, TransferChecked};
@@ -11,6 +12,11 @@ declare_id!("3UfkM42kEKmuKG4fnPXQExaT3MipqNoA58FLX1wQPGaG");
 pub const MAX_MATCH_PAYOUT: u64 = 19_600_000;
 pub const RECEIPT_CLOCK_TOLERANCE_SECS: i64 = 60;
 pub const SIGNER_THRESHOLD: usize = 2;
+pub const EMPTY_ROOT: [u8; 32] = [
+    0x0f, 0x81, 0xd6, 0xa3, 0x3f, 0xf4, 0x9a, 0xb5, 0x0e, 0x4f, 0xce, 0x89, 0xe3, 0xe0, 0x79, 0x59,
+    0xc2, 0x88, 0x76, 0x41, 0x1d, 0xb8, 0x50, 0x39, 0x6b, 0x58, 0x1f, 0x44, 0x4f, 0xf6, 0xe6, 0x1b,
+];
+pub const MAX_LEAVES: u64 = 1 << 24;
 
 #[cfg(test)]
 mod config_size_tests {
@@ -19,6 +25,14 @@ mod config_size_tests {
     #[test]
     fn config_v2_size_is_743() {
         assert_eq!(Config::SIZE, 743);
+    }
+    #[test]
+    fn epoch_head_size_is_106() {
+        assert_eq!(EpochHead::SIZE, 106);
+    }
+    #[test]
+    fn epoch_record_size_is_146() {
+        assert_eq!(EpochRecord::SIZE, 146);
     }
 }
 
@@ -60,10 +74,9 @@ pub mod pulsar_settlement {
 
         let program_data = ctx.accounts.program_data.try_borrow_data()?;
         let mut slice: &[u8] = &program_data;
-        let state = bpf_loader_upgradeable::UpgradeableLoaderState::try_deserialize_unchecked(
-            &mut slice,
-        )
-        .map_err(|_| ErrorCode::InitAuthority)?;
+        let state =
+            bpf_loader_upgradeable::UpgradeableLoaderState::try_deserialize_unchecked(&mut slice)
+                .map_err(|_| ErrorCode::InitAuthority)?;
         let upgrade_authority = match state {
             bpf_loader_upgradeable::UpgradeableLoaderState::ProgramData {
                 upgrade_authority_address: Some(authority),
@@ -99,7 +112,10 @@ pub mod pulsar_settlement {
         }
 
         require!(guardian != Pubkey::default(), ErrorCode::BadGuardian);
-        require!(legal_reviewer != Pubkey::default(), ErrorCode::BadLegalReviewer);
+        require!(
+            legal_reviewer != Pubkey::default(),
+            ErrorCode::BadLegalReviewer
+        );
         require!(
             ctx.accounts.bootstrap_authority.key() != Pubkey::default(),
             ErrorCode::BadBootstrapAuthority
@@ -122,7 +138,10 @@ pub mod pulsar_settlement {
             }
         }
 
-        require!(exit_delay_secs >= 1 && exit_delay_secs <= 2_592_000, ErrorCode::InvalidParameter);
+        require!(
+            exit_delay_secs >= 1 && exit_delay_secs <= 2_592_000,
+            ErrorCode::InvalidParameter
+        );
         require!(admin_timelock_secs >= 604_800, ErrorCode::AdminTimelock);
 
         let config = &mut ctx.accounts.config;
@@ -159,6 +178,20 @@ pub mod pulsar_settlement {
         config.pending_admin_eta_ts = 0;
         config.pending_admin_expiry_ts = 0;
         config.fee_liabilities = 0;
+
+        let now_ts = Clock::get()?.unix_timestamp;
+        let now_slot = Clock::get()?.slot;
+        let epoch_head = &mut ctx.accounts.epoch_head;
+        epoch_head.version = 1;
+        epoch_head.bump = ctx.bumps.epoch_head;
+        epoch_head.epoch = 0;
+        epoch_head.liability_root = EMPTY_ROOT;
+        epoch_head.leaf_count = 0;
+        epoch_head.total_liabilities = 0;
+        epoch_head.event_log_head = [0u8; 32];
+        epoch_head.closed_at = now_ts;
+        epoch_head.slot = now_slot;
+
         Ok(())
     }
 
@@ -190,8 +223,8 @@ pub mod pulsar_settlement {
 
         // active signer check: current set, or previous set during overlap.
         // Both keys must belong to the SAME set; mixing is rejected.
-        let current_ok = config.signers.contains(&pubkeys[0])
-            && config.signers.contains(&pubkeys[1]);
+        let current_ok =
+            config.signers.contains(&pubkeys[0]) && config.signers.contains(&pubkeys[1]);
         let previous_ok = config.previous_valid_until_ts > 0
             && now_ts < config.previous_valid_until_ts
             && config.previous_signers.contains(&pubkeys[0])
@@ -304,7 +337,11 @@ pub mod pulsar_settlement {
             require!(r.id != [0u8; 32], ErrorCode::BadId);
             if r.result == 0 || r.result == 1 {
                 require!(r.payouts.len() == 1, ErrorCode::BadPayoutCount);
-                let winner = if r.result == 0 { r.player_a } else { r.player_b };
+                let winner = if r.result == 0 {
+                    r.player_a
+                } else {
+                    r.player_b
+                };
                 require!(payout.payee == winner, ErrorCode::BadPayee);
                 require!(payout.reason == 1, ErrorCode::BadReason);
             } else {
@@ -347,21 +384,37 @@ pub mod pulsar_settlement {
         // while a duplicate claim with the same identity fails E30.
         let mut settlement: Option<MatchSettlement> = None;
         if r.kind == 0 {
-            let (ms_pda, ms_bump) =
-                Pubkey::find_program_address(&[b"match_settlement", r.id.as_slice()], ctx.program_id);
-            require_keys_eq!(ms_pda, ctx.accounts.match_settlement.key(), ErrorCode::InvalidPda);
+            let (ms_pda, ms_bump) = Pubkey::find_program_address(
+                &[b"match_settlement", r.id.as_slice()],
+                ctx.program_id,
+            );
+            require_keys_eq!(
+                ms_pda,
+                ctx.accounts.match_settlement.key(),
+                ErrorCode::InvalidPda
+            );
 
             let payouts_hash = compute_payouts_hash(r.payout_count, &r.payouts);
 
             // owner check (defense-in-depth) when the PDA is already funded
-            if !ctx.accounts.match_settlement.to_account_info().data_is_empty() {
+            if !ctx
+                .accounts
+                .match_settlement
+                .to_account_info()
+                .data_is_empty()
+            {
                 require_keys_eq!(
                     *ctx.accounts.match_settlement.to_account_info().owner,
                     crate::ID,
                     ErrorCode::InvalidPda
                 );
             }
-            if ctx.accounts.match_settlement.to_account_info().data_is_empty() {
+            if ctx
+                .accounts
+                .match_settlement
+                .to_account_info()
+                .data_is_empty()
+            {
                 create_pda(
                     &ctx.accounts.payer,
                     &ctx.accounts.match_settlement,
@@ -393,7 +446,12 @@ pub mod pulsar_settlement {
             }
 
             let ms = MatchSettlement::try_deserialize(
-                &mut &ctx.accounts.match_settlement.to_account_info().data.borrow()[..],
+                &mut &ctx
+                    .accounts
+                    .match_settlement
+                    .to_account_info()
+                    .data
+                    .borrow()[..],
             )?;
             require!(ms.version == 1, ErrorCode::BadVersion);
             require!(
@@ -415,7 +473,12 @@ pub mod pulsar_settlement {
         let kind_u8 = r.kind;
         let claim_seeds_tail = r.id;
         let (claim_pda, claim_bump) = Pubkey::find_program_address(
-            &[b"claim", &[kind_u8], claim_seeds_tail.as_slice(), wallet.as_ref()],
+            &[
+                b"claim",
+                &[kind_u8],
+                claim_seeds_tail.as_slice(),
+                wallet.as_ref(),
+            ],
             ctx.program_id,
         );
         require_keys_eq!(claim_pda, ctx.accounts.claim.key(), ErrorCode::InvalidPda);
@@ -443,21 +506,19 @@ pub mod pulsar_settlement {
                 ErrorCode::InvalidPda
             );
         }
-        let existing_state: Option<AccountState> =
-            if state_acc.to_account_info().data_is_empty() {
-                None
-            } else {
-                let st = AccountState::try_deserialize(
-                    &mut &state_acc.to_account_info().data.borrow()[..],
-                )?;
-                require!(st.version == 2, ErrorCode::BadVersion);
-                require!(st.wallet == wallet, ErrorCode::WalletMismatch);
-                Some(st)
-            };
+        let existing_state: Option<AccountState> = if state_acc.to_account_info().data_is_empty() {
+            None
+        } else {
+            let st =
+                AccountState::try_deserialize(&mut &state_acc.to_account_info().data.borrow()[..])?;
+            require!(st.version == 2, ErrorCode::BadVersion);
+            require!(st.wallet == wallet, ErrorCode::WalletMismatch);
+            Some(st)
+        };
         if let Some(s) = &existing_state {
             let active = (s.freeze_kind == 1 && now_ts < s.frozen_until)
                 || (s.freeze_kind == 2 && (s.order_end == 0 || now_ts < s.order_end));
-                        require!(!active, ErrorCode::Frozen);
+            require!(!active, ErrorCode::Frozen);
         }
 
         // ---------- vault / destination / mint validation (before state writes) ----------
@@ -478,12 +539,19 @@ pub mod pulsar_settlement {
             config.vault_authority,
             ErrorCode::BadVault
         );
-        require!(ctx.accounts.mint.decimals == config.decimals, ErrorCode::BadMint);
+        require!(
+            ctx.accounts.mint.decimals == config.decimals,
+            ErrorCode::BadMint
+        );
         require!(
             ctx.accounts.destination.mint == config.mint,
             ErrorCode::BadMint
         );
-        require_keys_eq!(ctx.accounts.destination.owner, wallet, ErrorCode::BadDestination);
+        require_keys_eq!(
+            ctx.accounts.destination.owner,
+            wallet,
+            ErrorCode::BadDestination
+        );
         let expected_destination = get_associated_token_address(&wallet, &config.mint);
         require_keys_eq!(
             ctx.accounts.destination.key(),
@@ -506,10 +574,7 @@ pub mod pulsar_settlement {
                 c_prev_seq == prev_seq && c_prev_balance == prev_balance,
                 ErrorCode::CreditPrevMismatch
             );
-            require!(
-                c_new_seq > c_prev_seq,
-                ErrorCode::CreditSeqNotIncreasing
-            );
+            require!(c_new_seq > c_prev_seq, ErrorCode::CreditSeqNotIncreasing);
             require!(
                 c_new_balance >= c_prev_balance,
                 ErrorCode::CreditBalanceDecreased
@@ -571,7 +636,12 @@ pub mod pulsar_settlement {
             &ctx.accounts.payer,
             &ctx.accounts.claim,
             8 + Claim::SIZE,
-            &[b"claim", &[kind_u8], claim_seeds_tail.as_slice(), wallet.as_ref()],
+            &[
+                b"claim",
+                &[kind_u8],
+                claim_seeds_tail.as_slice(),
+                wallet.as_ref(),
+            ],
             claim_bump,
             &ctx.accounts.system_program,
         )?;
@@ -632,7 +702,11 @@ pub mod pulsar_settlement {
         st.seq = w_new_seq;
         st.available = w_new_balance;
         st.wallet = wallet;
-        write_account(&ctx.accounts.account_state, AccountState::DISCRIMINATOR, &st)?;
+        write_account(
+            &ctx.accounts.account_state,
+            AccountState::DISCRIMINATOR,
+            &st,
+        )?;
 
         // ---------- token transfer ----------
         let vault_authority_bump = config.vault_authority_bump;
@@ -668,11 +742,217 @@ pub mod pulsar_settlement {
         Ok(())
     }
 
-    pub fn reserve_match(
-        ctx: Context<ReserveMatch>,
-        match_id: [u8; 32],
-        stake: u64,
-    ) -> Result<()> {
+    pub fn anchor_epoch(ctx: Context<AnchorEpoch>, auth_ix_index: u8) -> Result<()> {
+        let now_ts = Clock::get()?.unix_timestamp;
+        let now_slot = Clock::get()?.slot;
+        let ix_sysvar = ctx.accounts.instructions.to_account_info();
+        let current_index = instructions_sysvar::load_current_index_checked(&ix_sysvar)?;
+        require!(
+            (auth_ix_index as usize) < current_index as usize,
+            ErrorCode::BadAuthIndex
+        );
+        let auth_ix =
+            instructions_sysvar::load_instruction_at_checked(auth_ix_index as usize, &ix_sysvar)?;
+        require_keys_eq!(
+            auth_ix.program_id,
+            ed25519_program::ID,
+            ErrorCode::BadAuthProgram
+        );
+        let (message, pubkeys) = parse_ed25519(&auth_ix.data)?;
+        require!(pubkeys.len() == SIGNER_THRESHOLD, ErrorCode::BadSigCount);
+        require!(pubkeys[0] != pubkeys[1], ErrorCode::BadSigners);
+
+        let config = &ctx.accounts.config;
+        require!(config.version == 2, ErrorCode::BadVersion);
+        require!(ctx.accounts.epoch_head.version == 1, ErrorCode::BadVersion);
+
+        let current_ok =
+            config.signers.contains(&pubkeys[0]) && config.signers.contains(&pubkeys[1]);
+        let previous_ok = config.previous_valid_until_ts > 0
+            && now_ts < config.previous_valid_until_ts
+            && config.previous_signers.contains(&pubkeys[0])
+            && config.previous_signers.contains(&pubkeys[1]);
+        require!(current_ok || previous_ok, ErrorCode::SignerNotActive);
+
+        require!(message.len() == 208, ErrorCode::BadMessage);
+        require!(
+            &message[0..16] == b"pulsar-anchor-v1",
+            ErrorCode::BadMessage
+        );
+        let msg_program = Pubkey::try_from(&message[16..48]).map_err(|_| ErrorCode::BadMessage)?;
+        require_keys_eq!(msg_program, crate::ID, ErrorCode::BadMessage);
+        let msg_domain: [u8; 32] = message[48..80]
+            .try_into()
+            .map_err(|_| ErrorCode::BadMessage)?;
+        require!(msg_domain == config.domain, ErrorCode::BadDomain);
+        let epoch = u64::from_le_bytes(message[80..88].try_into().unwrap());
+        let prev_epoch = u64::from_le_bytes(message[88..96].try_into().unwrap());
+        let prev_root: [u8; 32] = message[96..128]
+            .try_into()
+            .map_err(|_| ErrorCode::BadMessage)?;
+        let liability_root: [u8; 32] = message[128..160]
+            .try_into()
+            .map_err(|_| ErrorCode::BadMessage)?;
+        let leaf_count = u64::from_le_bytes(message[160..168].try_into().unwrap());
+        let total_liabilities = u64::from_le_bytes(message[168..176].try_into().unwrap());
+        let event_log_head: [u8; 32] = message[176..208]
+            .try_into()
+            .map_err(|_| ErrorCode::BadMessage)?;
+
+        let expected_epoch = ctx
+            .accounts
+            .epoch_head
+            .epoch
+            .checked_add(1)
+            .ok_or(ErrorCode::MathOverflow)?;
+        require!(epoch == expected_epoch, ErrorCode::EpochNotNext);
+        require!(
+            prev_epoch == ctx.accounts.epoch_head.epoch,
+            ErrorCode::EpochHeadMismatch
+        );
+        require!(
+            prev_root == ctx.accounts.epoch_head.liability_root,
+            ErrorCode::EpochHeadMismatch
+        );
+
+        let (expected_pda, bump) =
+            Pubkey::find_program_address(&[b"epoch", &epoch.to_le_bytes()], ctx.program_id);
+        require_keys_eq!(
+            expected_pda,
+            ctx.accounts.new_epoch.key(),
+            ErrorCode::InvalidPda
+        );
+
+        let target_info = ctx.accounts.new_epoch.to_account_info();
+        let owner = *target_info.owner;
+        if owner == crate::ID {
+            return Err(ErrorCode::AlreadyInitialized.into());
+        }
+        if owner != anchor_lang::solana_program::system_program::ID {
+            return Err(ErrorCode::InvalidOwner.into());
+        }
+        require!(target_info.data_is_empty(), ErrorCode::AlreadyInitialized);
+
+        require!(leaf_count <= MAX_LEAVES, ErrorCode::EpochTooManyLeaves);
+        if leaf_count == 0 {
+            require!(liability_root == EMPTY_ROOT, ErrorCode::EpochEmptyInvalid);
+            require!(total_liabilities == 0, ErrorCode::EpochEmptyInvalid);
+        } else {
+            require!(liability_root != EMPTY_ROOT, ErrorCode::EpochEmptyInvalid);
+            require!(total_liabilities > 0, ErrorCode::EpochEmptyInvalid);
+        }
+
+        let current_lamports = target_info.lamports();
+        if current_lamports > 0 {
+            require!(
+                ctx.accounts.payer.key() != ctx.accounts.new_epoch.key(),
+                ErrorCode::InvalidPda
+            );
+        }
+
+        let rent = Rent::get()?;
+        let required = rent.minimum_balance(8 + EpochRecord::SIZE);
+        let epoch_bytes = epoch.to_le_bytes();
+        let bump_arr = [bump];
+        let signer_seeds: &[&[u8]] = &[b"epoch", &epoch_bytes, &bump_arr];
+        let signers = &[signer_seeds];
+
+        if current_lamports == 0 {
+            let ix = system_instruction::create_account(
+                &ctx.accounts.payer.key(),
+                &ctx.accounts.new_epoch.key(),
+                required,
+                (8 + EpochRecord::SIZE) as u64,
+                &crate::ID,
+            );
+            anchor_lang::solana_program::program::invoke_signed(
+                &ix,
+                &[
+                    ctx.accounts.payer.to_account_info(),
+                    target_info.clone(),
+                    ctx.accounts.system_program.to_account_info(),
+                ],
+                signers,
+            )?;
+        } else {
+            let topup = required.saturating_sub(current_lamports);
+            if topup > 0 {
+                let ix = system_instruction::transfer(
+                    &ctx.accounts.payer.key(),
+                    &ctx.accounts.new_epoch.key(),
+                    topup,
+                );
+                anchor_lang::solana_program::program::invoke(
+                    &ix,
+                    &[
+                        ctx.accounts.payer.to_account_info(),
+                        target_info.clone(),
+                        ctx.accounts.system_program.to_account_info(),
+                    ],
+                )?;
+            }
+            let ix = system_instruction::allocate(
+                &ctx.accounts.new_epoch.key(),
+                (8 + EpochRecord::SIZE) as u64,
+            );
+            anchor_lang::solana_program::program::invoke_signed(
+                &ix,
+                &[
+                    target_info.clone(),
+                    ctx.accounts.system_program.to_account_info(),
+                ],
+                signers,
+            )?;
+            let ix = system_instruction::assign(&ctx.accounts.new_epoch.key(), &crate::ID);
+            anchor_lang::solana_program::program::invoke_signed(
+                &ix,
+                &[
+                    target_info.clone(),
+                    ctx.accounts.system_program.to_account_info(),
+                ],
+                signers,
+            )?;
+        }
+
+        let record = EpochRecord {
+            version: 1,
+            bump,
+            epoch,
+            prev_epoch,
+            prev_root,
+            liability_root,
+            leaf_count,
+            total_liabilities,
+            event_log_head,
+            closed_at: now_ts,
+            slot: now_slot,
+        };
+        write_account(&ctx.accounts.new_epoch, EpochRecord::DISCRIMINATOR, &record)?;
+
+        let eh = &mut ctx.accounts.epoch_head;
+        eh.epoch = epoch;
+        eh.liability_root = liability_root;
+        eh.leaf_count = leaf_count;
+        eh.total_liabilities = total_liabilities;
+        eh.event_log_head = event_log_head;
+        eh.closed_at = now_ts;
+        eh.slot = now_slot;
+
+        emit!(EpochAnchored {
+            epoch,
+            prev_epoch,
+            liability_root,
+            leaf_count,
+            total_liabilities,
+            event_log_head,
+            slot: now_slot,
+            ts: now_ts,
+        });
+
+        Ok(())
+    }
+
+    pub fn reserve_match(ctx: Context<ReserveMatch>, match_id: [u8; 32], stake: u64) -> Result<()> {
         let config = &ctx.accounts.config;
         let player_a = ctx.accounts.player_a.key();
         let player_b = ctx.accounts.player_b.key();
@@ -696,7 +976,11 @@ pub mod pulsar_settlement {
         // escrow PDA (E03/E72)
         let (escrow_pda, escrow_bump) =
             Pubkey::find_program_address(&[b"match_escrow", match_id.as_slice()], ctx.program_id);
-        require_keys_eq!(escrow_pda, ctx.accounts.match_escrow.key(), ErrorCode::InvalidPda);
+        require_keys_eq!(
+            escrow_pda,
+            ctx.accounts.match_escrow.key(),
+            ErrorCode::InvalidPda
+        );
         if !ctx.accounts.match_escrow.to_account_info().data_is_empty() {
             require_keys_eq!(
                 *ctx.accounts.match_escrow.to_account_info().owner,
@@ -712,21 +996,39 @@ pub mod pulsar_settlement {
         // account state A (E03/E46/E01/E67)
         let (as_a_pda, _) =
             Pubkey::find_program_address(&[b"account", player_a.as_ref()], ctx.program_id);
-        require_keys_eq!(as_a_pda, ctx.accounts.account_state_a.key(), ErrorCode::InvalidPda);
+        require_keys_eq!(
+            as_a_pda,
+            ctx.accounts.account_state_a.key(),
+            ErrorCode::InvalidPda
+        );
         // account state B
         let (as_b_pda, _) =
             Pubkey::find_program_address(&[b"account", player_b.as_ref()], ctx.program_id);
-        require_keys_eq!(as_b_pda, ctx.accounts.account_state_b.key(), ErrorCode::InvalidPda);
+        require_keys_eq!(
+            as_b_pda,
+            ctx.accounts.account_state_b.key(),
+            ErrorCode::InvalidPda
+        );
 
         // owner checks
-        if !ctx.accounts.account_state_a.to_account_info().data_is_empty() {
+        if !ctx
+            .accounts
+            .account_state_a
+            .to_account_info()
+            .data_is_empty()
+        {
             require_keys_eq!(
                 *ctx.accounts.account_state_a.to_account_info().owner,
                 crate::ID,
                 ErrorCode::InvalidPda
             );
         }
-        if !ctx.accounts.account_state_b.to_account_info().data_is_empty() {
+        if !ctx
+            .accounts
+            .account_state_b
+            .to_account_info()
+            .data_is_empty()
+        {
             require_keys_eq!(
                 *ctx.accounts.account_state_b.to_account_info().owner,
                 crate::ID,
@@ -734,11 +1036,17 @@ pub mod pulsar_settlement {
             );
         }
         require!(
-            !ctx.accounts.account_state_a.to_account_info().data_is_empty(),
+            !ctx.accounts
+                .account_state_a
+                .to_account_info()
+                .data_is_empty(),
             ErrorCode::AccountMissing
         );
         require!(
-            !ctx.accounts.account_state_b.to_account_info().data_is_empty(),
+            !ctx.accounts
+                .account_state_b
+                .to_account_info()
+                .data_is_empty(),
             ErrorCode::AccountMissing
         );
 
@@ -799,12 +1107,20 @@ pub mod pulsar_settlement {
         st_a.seq = new_seq_a;
         st_a.available = new_avail_a;
         st_a.reserved = new_reserved_a;
-        write_account(&ctx.accounts.account_state_a, AccountState::DISCRIMINATOR, &st_a)?;
+        write_account(
+            &ctx.accounts.account_state_a,
+            AccountState::DISCRIMINATOR,
+            &st_a,
+        )?;
 
         st_b.seq = new_seq_b;
         st_b.available = new_avail_b;
         st_b.reserved = new_reserved_b;
-        write_account(&ctx.accounts.account_state_b, AccountState::DISCRIMINATOR, &st_b)?;
+        write_account(
+            &ctx.accounts.account_state_b,
+            AccountState::DISCRIMINATOR,
+            &st_b,
+        )?;
 
         // write escrow
         let escrow = MatchEscrow {
@@ -820,7 +1136,11 @@ pub mod pulsar_settlement {
             created_at: now_ts,
             closed_at: 0,
         };
-        write_account(&ctx.accounts.match_escrow, MatchEscrow::DISCRIMINATOR, &escrow)?;
+        write_account(
+            &ctx.accounts.match_escrow,
+            MatchEscrow::DISCRIMINATOR,
+            &escrow,
+        )?;
 
         let clock = Clock::get()?;
         emit!(MatchReserved {
@@ -861,8 +1181,8 @@ pub mod pulsar_settlement {
         require!(pubkeys.len() == SIGNER_THRESHOLD, ErrorCode::BadSigCount);
         require!(pubkeys[0] != pubkeys[1], ErrorCode::BadSigners);
 
-        let current_ok = config.signers.contains(&pubkeys[0])
-            && config.signers.contains(&pubkeys[1]);
+        let current_ok =
+            config.signers.contains(&pubkeys[0]) && config.signers.contains(&pubkeys[1]);
         let previous_ok = config.previous_valid_until_ts > 0
             && now_ts < config.previous_valid_until_ts
             && config.previous_signers.contains(&pubkeys[0])
@@ -938,10 +1258,17 @@ pub mod pulsar_settlement {
         require!(r.id != [0u8; 32], ErrorCode::BadId);
         if r.result == 0 || r.result == 1 {
             require!(r.payouts.len() == 1, ErrorCode::BadPayoutCount);
-            let winner = if r.result == 0 { r.player_a } else { r.player_b };
+            let winner = if r.result == 0 {
+                r.player_a
+            } else {
+                r.player_b
+            };
             require!(r.payouts[0].payee == winner, ErrorCode::BadPayee);
             require!(r.payouts[0].reason == 1, ErrorCode::BadReason);
-            require!(r.payouts[0].amount > 0 && r.payouts[0].amount <= MAX_MATCH_PAYOUT, ErrorCode::AmountTooHigh);
+            require!(
+                r.payouts[0].amount > 0 && r.payouts[0].amount <= MAX_MATCH_PAYOUT,
+                ErrorCode::AmountTooHigh
+            );
         } else {
             require!(r.payouts.len() == 2, ErrorCode::BadPayoutCount);
             require!(r.payouts[0].payee == r.player_a, ErrorCode::BadPayee);
@@ -950,15 +1277,28 @@ pub mod pulsar_settlement {
                 r.payouts[0].reason == 2 && r.payouts[1].reason == 2,
                 ErrorCode::BadReason
             );
-            require!(r.payouts[0].payee != r.payouts[1].payee, ErrorCode::DuplicatePayee);
-            require!(r.payouts[0].amount > 0 && r.payouts[0].amount <= MAX_MATCH_PAYOUT, ErrorCode::AmountTooHigh);
-            require!(r.payouts[1].amount > 0 && r.payouts[1].amount <= MAX_MATCH_PAYOUT, ErrorCode::AmountTooHigh);
+            require!(
+                r.payouts[0].payee != r.payouts[1].payee,
+                ErrorCode::DuplicatePayee
+            );
+            require!(
+                r.payouts[0].amount > 0 && r.payouts[0].amount <= MAX_MATCH_PAYOUT,
+                ErrorCode::AmountTooHigh
+            );
+            require!(
+                r.payouts[1].amount > 0 && r.payouts[1].amount <= MAX_MATCH_PAYOUT,
+                ErrorCode::AmountTooHigh
+            );
         }
 
         // ---------- MatchEscrow ----------
         let (escrow_pda, _) =
             Pubkey::find_program_address(&[b"match_escrow", r.id.as_slice()], &program_id);
-        require_keys_eq!(escrow_pda, ctx.accounts.match_escrow.key(), ErrorCode::InvalidPda);
+        require_keys_eq!(
+            escrow_pda,
+            ctx.accounts.match_escrow.key(),
+            ErrorCode::InvalidPda
+        );
         if ctx.accounts.match_escrow.to_account_info().data_is_empty() {
             return err!(ErrorCode::AccountMissing);
         }
@@ -972,15 +1312,24 @@ pub mod pulsar_settlement {
         )?;
         require!(escrow.version == 1, ErrorCode::BadVersion);
         require!(escrow.match_id == r.id, ErrorCode::MatchSettlementMismatch);
-        require!(escrow.player_a == r.player_a, ErrorCode::MatchSettlementMismatch);
-        require!(escrow.player_b == r.player_b, ErrorCode::MatchSettlementMismatch);
+        require!(
+            escrow.player_a == r.player_a,
+            ErrorCode::MatchSettlementMismatch
+        );
+        require!(
+            escrow.player_b == r.player_b,
+            ErrorCode::MatchSettlementMismatch
+        );
         require!(escrow.stake == r.stake, ErrorCode::MatchSettlementMismatch);
         require!(escrow.status == 0, ErrorCode::MatchStateInvalid);
 
         // ---------- Fee liability (lazy create) ----------
-        let (fee_pda, fee_bump) =
-            Pubkey::find_program_address(&[b"fee_liability"], &program_id);
-        require_keys_eq!(fee_pda, ctx.accounts.fee_liability.key(), ErrorCode::InvalidPda);
+        let (fee_pda, fee_bump) = Pubkey::find_program_address(&[b"fee_liability"], &program_id);
+        require_keys_eq!(
+            fee_pda,
+            ctx.accounts.fee_liability.key(),
+            ErrorCode::InvalidPda
+        );
         let fee_was_empty = ctx.accounts.fee_liability.to_account_info().data_is_empty();
         if fee_was_empty {
             // owner check not needed
@@ -1020,15 +1369,33 @@ pub mod pulsar_settlement {
         let player_b = r.player_b;
         let (as_a_pda, _) =
             Pubkey::find_program_address(&[b"account", player_a.as_ref()], &program_id);
-        require_keys_eq!(as_a_pda, ctx.accounts.account_state_a.key(), ErrorCode::InvalidPda);
+        require_keys_eq!(
+            as_a_pda,
+            ctx.accounts.account_state_a.key(),
+            ErrorCode::InvalidPda
+        );
         let (as_b_pda, _) =
             Pubkey::find_program_address(&[b"account", player_b.as_ref()], &program_id);
-        require_keys_eq!(as_b_pda, ctx.accounts.account_state_b.key(), ErrorCode::InvalidPda);
+        require_keys_eq!(
+            as_b_pda,
+            ctx.accounts.account_state_b.key(),
+            ErrorCode::InvalidPda
+        );
 
-        if ctx.accounts.account_state_a.to_account_info().data_is_empty() {
+        if ctx
+            .accounts
+            .account_state_a
+            .to_account_info()
+            .data_is_empty()
+        {
             return err!(ErrorCode::AccountMissing);
         }
-        if ctx.accounts.account_state_b.to_account_info().data_is_empty() {
+        if ctx
+            .accounts
+            .account_state_b
+            .to_account_info()
+            .data_is_empty()
+        {
             return err!(ErrorCode::AccountMissing);
         }
         require_keys_eq!(
@@ -1064,10 +1431,16 @@ pub mod pulsar_settlement {
         // transition prev checks
         require!(a_prev_seq == st_a.seq, ErrorCode::StatePrevMismatch);
         require!(a_prev_avail == st_a.available, ErrorCode::StatePrevMismatch);
-        require!(a_prev_reserved == st_a.reserved, ErrorCode::StatePrevMismatch);
+        require!(
+            a_prev_reserved == st_a.reserved,
+            ErrorCode::StatePrevMismatch
+        );
         require!(b_prev_seq == st_b.seq, ErrorCode::StatePrevMismatch);
         require!(b_prev_avail == st_b.available, ErrorCode::StatePrevMismatch);
-        require!(b_prev_reserved == st_b.reserved, ErrorCode::StatePrevMismatch);
+        require!(
+            b_prev_reserved == st_b.reserved,
+            ErrorCode::StatePrevMismatch
+        );
 
         // reserved sufficiency
         require!(st_a.reserved >= r.stake, ErrorCode::StateBalanceUnderflow);
@@ -1126,21 +1499,37 @@ pub mod pulsar_settlement {
         st_a.seq = new_seq_a;
         st_a.available = new_avail_a;
         st_a.reserved = new_reserved_a;
-        write_account(&ctx.accounts.account_state_a, AccountState::DISCRIMINATOR, &st_a)?;
+        write_account(
+            &ctx.accounts.account_state_a,
+            AccountState::DISCRIMINATOR,
+            &st_a,
+        )?;
 
         st_b.seq = new_seq_b;
         st_b.available = new_avail_b;
         st_b.reserved = new_reserved_b;
-        write_account(&ctx.accounts.account_state_b, AccountState::DISCRIMINATOR, &st_b)?;
+        write_account(
+            &ctx.accounts.account_state_b,
+            AccountState::DISCRIMINATOR,
+            &st_b,
+        )?;
 
         fee_acc.total = new_fee_total;
-        write_account(&ctx.accounts.fee_liability, FeeLiability::DISCRIMINATOR, &fee_acc)?;
+        write_account(
+            &ctx.accounts.fee_liability,
+            FeeLiability::DISCRIMINATOR,
+            &fee_acc,
+        )?;
 
         escrow.status = 1;
         escrow.reserved_a = 0;
         escrow.reserved_b = 0;
         escrow.closed_at = now_ts;
-        write_account(&ctx.accounts.match_escrow, MatchEscrow::DISCRIMINATOR, &escrow)?;
+        write_account(
+            &ctx.accounts.match_escrow,
+            MatchEscrow::DISCRIMINATOR,
+            &escrow,
+        )?;
 
         let clock = Clock::get()?;
         emit!(MatchSettled {
@@ -1184,25 +1573,32 @@ pub mod pulsar_settlement {
         // vault authority PDA: canonical seeds + stored pubkey (E03/E11)
         let (va_pda, _va_bump) =
             Pubkey::find_program_address(&[b"vault_authority"], ctx.program_id);
-        require_keys_eq!(va_pda, ctx.accounts.vault_authority.key(), ErrorCode::InvalidPda);
+        require_keys_eq!(
+            va_pda,
+            ctx.accounts.vault_authority.key(),
+            ErrorCode::InvalidPda
+        );
         require_keys_eq!(va_pda, config.vault_authority, ErrorCode::BadVault);
 
         // mint (E09)
         require_keys_eq!(ctx.accounts.mint.key(), config.mint, ErrorCode::BadMint);
-        require!(ctx.accounts.mint.decimals == config.decimals, ErrorCode::BadMint);
+        require!(
+            ctx.accounts.mint.decimals == config.decimals,
+            ErrorCode::BadMint
+        );
 
         // source token account (E09/E12)
         require!(ctx.accounts.source.mint == config.mint, ErrorCode::BadMint);
-        require_keys_eq!(
-            ctx.accounts.source.owner,
-            wallet,
-            ErrorCode::BadDestination
-        );
+        require_keys_eq!(ctx.accounts.source.owner, wallet, ErrorCode::BadDestination);
 
         // AccountState PDA (E03/E67)
         let (account_pda, account_bump) =
             Pubkey::find_program_address(&[b"account", wallet.as_ref()], ctx.program_id);
-        require_keys_eq!(account_pda, ctx.accounts.account_state.key(), ErrorCode::InvalidPda);
+        require_keys_eq!(
+            account_pda,
+            ctx.accounts.account_state.key(),
+            ErrorCode::InvalidPda
+        );
 
         // Load existing state if present.
         let existing_state: Option<AccountState> =
@@ -1223,16 +1619,10 @@ pub mod pulsar_settlement {
             };
 
         // checked addition (E03/E22)
-        let new_available = (existing_state
-            .as_ref()
-            .map(|s| s.available)
-            .unwrap_or(0))
+        let new_available = (existing_state.as_ref().map(|s| s.available).unwrap_or(0))
             .checked_add(amount)
             .ok_or(ErrorCode::MathOverflow)?;
-        let new_reserved = existing_state
-            .as_ref()
-            .map(|s| s.reserved)
-            .unwrap_or(0);
+        let new_reserved = existing_state.as_ref().map(|s| s.reserved).unwrap_or(0);
         let new_seq = existing_state
             .as_ref()
             .map(|s| s.seq)
@@ -1294,14 +1684,15 @@ pub mod pulsar_settlement {
             to: ctx.accounts.vault.to_account_info(),
             authority: ctx.accounts.wallet.to_account_info(),
         };
-        let cpi_ctx = CpiContext::new(
-            ctx.accounts.token_program.to_account_info(),
-            cpi_accounts,
-        );
+        let cpi_ctx = CpiContext::new(ctx.accounts.token_program.to_account_info(), cpi_accounts);
         token::transfer_checked(cpi_ctx, amount, config.decimals)
             .map_err(|_| ErrorCode::TokenTransferFailed)?;
 
-        write_account(&ctx.accounts.account_state, AccountState::DISCRIMINATOR, &st)?;
+        write_account(
+            &ctx.accounts.account_state,
+            AccountState::DISCRIMINATOR,
+            &st,
+        )?;
 
         // event after successful transfer
         let clock = Clock::get()?;
@@ -1396,11 +1787,17 @@ pub mod pulsar_settlement {
         valid_until_ts: i64,
     ) -> Result<()> {
         require!(
-            ctx.accounts.config.signers.contains(&ctx.accounts.authority1.key()),
+            ctx.accounts
+                .config
+                .signers
+                .contains(&ctx.accounts.authority1.key()),
             ErrorCode::Unauthorized
         );
         require!(
-            ctx.accounts.config.signers.contains(&ctx.accounts.authority2.key()),
+            ctx.accounts
+                .config
+                .signers
+                .contains(&ctx.accounts.authority2.key()),
             ErrorCode::Unauthorized
         );
         require!(
@@ -1416,7 +1813,10 @@ pub mod pulsar_settlement {
     #[cfg(feature = "test-instructions")]
     pub fn set_exit_mode_test(ctx: Context<SetExitModeTest>, enabled: bool) -> Result<()> {
         require!(
-            ctx.accounts.config.signers.contains(&ctx.accounts.authority.key()),
+            ctx.accounts
+                .config
+                .signers
+                .contains(&ctx.accounts.authority.key()),
             ErrorCode::Unauthorized
         );
         let config = &mut ctx.accounts.config;
@@ -1435,8 +1835,15 @@ pub mod pulsar_settlement {
         reserved: u64,
     ) -> Result<()> {
         require!(
-            ctx.accounts.config.signers.contains(&ctx.accounts.authority1.key())
-                && ctx.accounts.config.signers.contains(&ctx.accounts.authority2.key()),
+            ctx.accounts
+                .config
+                .signers
+                .contains(&ctx.accounts.authority1.key())
+                && ctx
+                    .accounts
+                    .config
+                    .signers
+                    .contains(&ctx.accounts.authority2.key()),
             ErrorCode::Unauthorized
         );
         require!(
@@ -1456,7 +1863,11 @@ pub mod pulsar_settlement {
             Pubkey::find_program_address(&[b"account", st.wallet.as_ref()], ctx.program_id);
         require_keys_eq!(pda, ctx.accounts.account_state.key(), ErrorCode::InvalidPda);
         st.reserved = reserved;
-        write_account(&ctx.accounts.account_state, AccountState::DISCRIMINATOR, &st)?;
+        write_account(
+            &ctx.accounts.account_state,
+            AccountState::DISCRIMINATOR,
+            &st,
+        )?;
         Ok(())
     }
 }
@@ -1470,6 +1881,8 @@ pub struct Initialize<'info> {
     pub bootstrap_authority: Signer<'info>,
     #[account(init, payer = payer, space = 8 + Config::SIZE, seeds = [b"config"], bump)]
     pub config: Account<'info, Config>,
+    #[account(init, payer = payer, space = 8 + EpochHead::SIZE, seeds = [b"epoch_head"], bump)]
+    pub epoch_head: Account<'info, EpochHead>,
     /// CHECK: executable program account validated in the instruction
     pub program: UncheckedAccount<'info>,
     /// CHECK: ProgramData PDA validated in the instruction
@@ -1482,6 +1895,23 @@ pub struct Initialize<'info> {
     pub mint: Account<'info, Mint>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct AnchorEpoch<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    #[account(mut, seeds = [b"epoch_head"], bump)]
+    pub epoch_head: Account<'info, EpochHead>,
+    /// CHECK: new epoch PDA, validated in the instruction
+    #[account(mut)]
+    pub new_epoch: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
+    /// CHECK: instructions sysvar
+    pub instructions: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
@@ -1761,6 +2191,40 @@ impl FeeLiability {
     pub const SIZE: usize = 10;
 }
 
+#[account]
+pub struct EpochHead {
+    pub version: u8,
+    pub bump: u8,
+    pub epoch: u64,
+    pub liability_root: [u8; 32],
+    pub leaf_count: u64,
+    pub total_liabilities: u64,
+    pub event_log_head: [u8; 32],
+    pub closed_at: i64,
+    pub slot: u64,
+}
+impl EpochHead {
+    pub const SIZE: usize = 106;
+}
+
+#[account]
+pub struct EpochRecord {
+    pub version: u8,
+    pub bump: u8,
+    pub epoch: u64,
+    pub prev_epoch: u64,
+    pub prev_root: [u8; 32],
+    pub liability_root: [u8; 32],
+    pub leaf_count: u64,
+    pub total_liabilities: u64,
+    pub event_log_head: [u8; 32],
+    pub closed_at: i64,
+    pub slot: u64,
+}
+impl EpochRecord {
+    pub const SIZE: usize = 146;
+}
+
 // ---------- events ----------
 
 #[event]
@@ -1802,6 +2266,18 @@ pub struct MatchSettled {
     pub match_id: [u8; 32],
     pub result: u8,
     pub fee: u64,
+    pub slot: u64,
+    pub ts: i64,
+}
+
+#[event]
+pub struct EpochAnchored {
+    pub epoch: u64,
+    pub prev_epoch: u64,
+    pub liability_root: [u8; 32],
+    pub leaf_count: u64,
+    pub total_liabilities: u64,
+    pub event_log_head: [u8; 32],
     pub slot: u64,
     pub ts: i64,
 }
@@ -1911,7 +2387,10 @@ fn parse_receipt(data: &[u8]) -> Result<Receipt> {
     let payout_count = data[c];
     c += 1;
     // payout list cannot exceed the two-entry draw maximum
-    require!(payout_count >= 1 && payout_count <= 2, ErrorCode::BadPayoutCount);
+    require!(
+        payout_count >= 1 && payout_count <= 2,
+        ErrorCode::BadPayoutCount
+    );
     let mut payouts = Vec::new();
     for _ in 0..payout_count {
         require!(c + 32 <= data.len(), ErrorCode::BadReceipt);
@@ -2047,11 +2526,7 @@ fn create_pda<'info>(
     Ok(())
 }
 
-fn write_account<T: AnchorSerialize>(
-    acc: &UncheckedAccount,
-    disc: &[u8],
-    value: &T,
-) -> Result<()> {
+fn write_account<T: AnchorSerialize>(acc: &UncheckedAccount, disc: &[u8], value: &T) -> Result<()> {
     let mut data = acc.try_borrow_mut_data()?;
     data[0..8].copy_from_slice(disc);
     let mut cursor = &mut data[8..];
@@ -2185,4 +2660,14 @@ pub enum ErrorCode {
     RoleConflict,
     #[msg("E62: admin timelock")]
     AdminTimelock,
+    #[msg("E13: already initialized")]
+    AlreadyInitialized,
+    #[msg("E32: epoch not next")]
+    EpochNotNext,
+    #[msg("E33: epoch head mismatch")]
+    EpochHeadMismatch,
+    #[msg("E35: epoch empty invalid")]
+    EpochEmptyInvalid,
+    #[msg("E36: epoch too many leaves")]
+    EpochTooManyLeaves,
 }
