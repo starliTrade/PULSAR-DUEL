@@ -328,15 +328,8 @@ describe("initialize_security", () => {
       program.programId
     );
     // Prefund the EpochHead PDA before initialize to prove prefund-safety.
-    await provider.sendAndConfirm(
-      new Transaction().add(
-        SystemProgram.transfer({
-          fromPubkey: payer.publicKey,
-          toPubkey: epochHeadPda,
-          lamports: 1,
-        })
-      )
-    );
+    const airdropSig = await conn.requestAirdrop(epochHeadPda, 1);
+    await conn.confirmTransaction(airdropSig, "confirmed");
     const r = await initCall({});
     assert.isTrue(r.ok, `init failed: ${r.err?.message}`);
     const info = await conn.getAccountInfo(config);

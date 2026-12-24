@@ -5546,7 +5546,7 @@ describe("pulsar_settlement", () => {
     const epoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber() + 1;
     const newEpoch = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
     // prefund 1 lamport
-    await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: newEpoch, lamports: 1 })));
+    const __as = await conn.requestAirdrop(newEpoch, 1); await conn.confirmTransaction(__as, "confirmed");
     const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch, leafCount: 0 });
     assert.isTrue(res.ok, `anchor failed: ${res.err?.message}`);
     const info = await conn.getAccountInfo(newEpoch);
@@ -5559,7 +5559,7 @@ describe("pulsar_settlement", () => {
     const newEpoch = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
     const rentMin = await conn.getMinimumBalanceForRentExemption(154);
     const prefund = Math.floor(rentMin / 2);
-    await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: newEpoch, lamports: prefund })));
+    const __as = await conn.requestAirdrop(newEpoch, prefund); await conn.confirmTransaction(__as, "confirmed");
     const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch, leafCount: 0 });
     assert.isTrue(res.ok, `anchor failed: ${res.err?.message}`);
     const info = await conn.getAccountInfo(newEpoch);
@@ -5570,7 +5570,7 @@ describe("pulsar_settlement", () => {
     const epoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber() + 1;
     const newEpoch = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
     const rentMin = await conn.getMinimumBalanceForRentExemption(154);
-    await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: newEpoch, lamports: rentMin })));
+    const __as = await conn.requestAirdrop(newEpoch, rentMin); await conn.confirmTransaction(__as, "confirmed");
     const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch, leafCount: 0 });
     assert.isTrue(res.ok, `anchor failed: ${res.err?.message}`);
     const info = await conn.getAccountInfo(newEpoch);
@@ -5582,7 +5582,7 @@ describe("pulsar_settlement", () => {
     const newEpoch = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
     const rentMin = await conn.getMinimumBalanceForRentExemption(154);
     const excess = 5000;
-    await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: newEpoch, lamports: rentMin + excess })));
+    const __as = await conn.requestAirdrop(newEpoch, rentMin + excess); await conn.confirmTransaction(__as, "confirmed");
     const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch, leafCount: 0 });
     assert.isTrue(res.ok, `anchor failed: ${res.err?.message}`);
     const info = await conn.getAccountInfo(newEpoch);
@@ -5594,10 +5594,10 @@ describe("pulsar_settlement", () => {
     const newEpoch = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
     const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
     // prefund 1 lamport
-    await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: newEpoch, lamports: 1 })));
+    const __as = await conn.requestAirdrop(newEpoch, 1); await conn.confirmTransaction(__as, "confirmed");
     // poor payer
     const poor = Keypair.generate();
-    await provider.sendAndConfirm(new Transaction().add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: poor.publicKey, lamports: 500_000 })));
+    const __poorAs = await conn.requestAirdrop(poor.publicKey, 500_000); await conn.confirmTransaction(__poorAs, "confirmed");
     const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch, payerOverride: poor, leafCount: 0 });
     assert.isFalse(res.ok, "expected failure");
     const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
