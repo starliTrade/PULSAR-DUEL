@@ -5808,4 +5808,87 @@ describe("pulsar_settlement", () => {
   });
 
 
+  // ---------- Additional authorization / integrity cases ----------
+
+  async function setEpochPrevSigners(prev: Keypair[], validUntil: number) {
+    const methods = program.methods as any;
+    const ix = await methods
+      .setPreviousSignersTest(prev.map((k) => k.publicKey), new BN(validUntil.toString()))
+      .accountsPartial({
+        config,
+        authority1: signers[0].publicKey,
+        authority2: signers[1].publicKey,
+      })
+      .instruction();
+    const tx = await compileV0([ix], [signers[0], signers[1]]);
+    await send(tx);
+  }
+
+  it("Epoch integrity: wrong PDA fails", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], leafCount: 0, newEpochOverride: Keypair.generate().publicKey });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  it("Epoch integrity: replayed epoch fails", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch: beforeEpoch, leafCount: 0 });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  it("Epoch auth: malformed Ed25519 instruction fails", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({ authSigners: [signers[0]], leafCount: 0 });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  it("Epoch integrity: different signed messages fail", async () => {
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const base = Buffer.alloc(208, 0);
+    const other = Buffer.from(base);
+    other[0] = 1;
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], leafCount: 0, customMessages: [base, other] });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+  });
+
+  it("Epoch auth: mixed current and previous signers fail", async () => {
+    const prev = [Keypair.generate(), Keypair.generate(), Keypair.generate()];
+    await setEpochPrevSigners(prev, Math.floor(Date.now() / 1000) + 3600);
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({ authSigners: [signers[0], prev[0]], leafCount: 0 });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+    await setEpochPrevSigners(prev, 0);
+  });
+
+  it("Epoch auth: two valid previous signers succeed during overlap", async () => {
+    const prev = [Keypair.generate(), Keypair.generate(), Keypair.generate()];
+    await setEpochPrevSigners(prev, Math.floor(Date.now() / 1000) + 3600);
+    const res = await anchorAttempt({ authSigners: [prev[0], prev[1]], leafCount: 0 });
+    assert.isTrue(res.ok, `anchor failed: ${res.err?.message}`);
+    await setEpochPrevSigners(prev, 0);
+  });
+
+  it("Epoch auth: expired previous signer set fails", async () => {
+    const prev = [Keypair.generate(), Keypair.generate(), Keypair.generate()];
+    await setEpochPrevSigners(prev, Math.floor(Date.now() / 1000) - 10);
+    const beforeEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    const res = await anchorAttempt({ authSigners: [prev[0], prev[1]], leafCount: 0 });
+    assert.isFalse(res.ok, "expected failure");
+    const afterEpoch = (await program.account.epochHead.fetch(EPOCH_HEAD_PDA)).epoch.toNumber();
+    assert.equal(afterEpoch, beforeEpoch);
+    await setEpochPrevSigners(prev, 0);
+  });
+
+
+
 });
