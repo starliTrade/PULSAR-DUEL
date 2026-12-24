@@ -15,8 +15,16 @@ Revision 3.1 (contract-spec consistency): clarifies that one signer or the
 guardian can apply an R5 hold, and that an exit keeps `seq` at
 `max(seq_leaf, state.seq)` (8.4, 8.6).
 
-Revision 3.2 (contract-spec consistency): pause blocks new deposits only.
-`credit` stays open so undisputed payouts are not blocked by pause (8.5, 8.6).
+Revision 3.2 (historical, superseded by Revision 4): pause blocks new deposits
+only. `credit` stays open so undisputed payouts are not blocked by pause (8.5, 8.6).
+
+Revision 4 (Phase 4D-5B-0 policy lock): authoritative policy lock. Pause blocks
+new deposits and new match reservations (Guardian or 3 of 5 Admins; unpause 3 of
+5 Admins). Freeze blocks only outgoing payouts (normal withdrawal and emergency
+exit) for the affected account. On-chain `settle_match` independently enforces
+the Section 5.1 economics. Deposit atomically raises `available` and `seq`.
+`reserve_match` enforces stake tiers. Signer threshold is 3 of 3. Timing
+constants are locked. Legacy `withdraw(kind=0)` is not production-callable.
 
 Design principle (locked): **Maximum Freedom × Maximum Security.**
 
@@ -72,6 +80,11 @@ Out of scope (and not implied by this document):
 | Admin control | Multisig (vault, program, signer set) |
 | Commission | 2% of the pool on a win, 0 on a draw |
 | Stakes | 1 / 2 / 5 / 10 USDC |
+| Signer threshold | 3 of 3 threshold signers |
+| Pause | Blocks new deposits and new match reservations; Guardian or 3 of 5 Admins; unpause 3 of 5 Admins |
+| Freeze | Blocks only outgoing payouts for the affected account |
+| Locked timing | Exit timeout 3,600 s; admin timelock 7 days; signer overlap 24 h; receipt clock tolerance 60 s; R1–R4 hold max 72 h; rolling 30-day max 144 h |
+| Fee sweep | Separate pre-mainnet requirement; no instruction in this phase |
 | Game rules | Version A, locked; cap 10 rounds; energy tie-break |
 
 ## 3. Definitions
@@ -85,7 +98,7 @@ Out of scope (and not implied by this document):
 | Liability | What the operator owes a user: user balance + locked stake in an open match |
 | Liability root | Merkle root over all user balances and sequence numbers at an epoch |
 | Epoch record | On-chain, append-only record of one epoch (root, totals, event-log head) |
-| Receipt | Payout order for one match or one balance withdrawal, signed by two independent signers |
+| Receipt | Payout order for one match or one balance withdrawal, signed by the three threshold signers |
 | Account state | On-chain record per wallet: sequence number `seq` and last applied balance |
 | `seq` | Monotonic sequence number of a wallet's ledger balance; shared by normal and exit payouts |
 | Transcript | Hash-chained record of a match: consents, acknowledged moves, timeouts with absence proofs, result |
@@ -158,6 +171,13 @@ On a draw: `fee = 0`, each player is refunded `s`.
 All four tiers divide exactly. The floor rule is still normative for any
 future tier.
 
+**On-chain enforcement.** `settle_match` independently enforces `pool = 2 * stake`,
+`fee = floor(pool * 2 / 100)`, `winner_payout = pool - fee`, exactly one winner
+payout on a win, exactly `stake` to each player and zero fee on a draw, and
+checked arithmetic. No signed receipt may override these economic rules. The
+contract also rejects any stake that is not 1, 2, 5 or 10 USDC at reservation
+time.
+
 **Name the 19.60 USDC bound correctly.** It is the *maximum winner payout
 for one match*: stake 10 + stake 10 = 20 pool, fee 2% = 0.40, payout 19.60.
 It is a rule of the game. It is not a withdrawal limit, not an account
@@ -167,9 +187,12 @@ after several wins, and the full balance is withdrawable in one request
 
 ### 5.2 Sequence
 
-1. **Deposit.** The player sends USDC to the vault. The program emits a
-   deposit event (tx signature, sender, amount). The ledger credits
-   `user:{wallet}` by the deposit amount. A ledger credit without a
+1. **Deposit.** The player sends USDC to the vault. The instruction is
+   atomic: it transfers USDC into the vault, increases the player's
+   `AccountState.available` by the exact deposited amount, increments
+   `AccountState.seq` exactly once, and leaves `reserved` unchanged. The
+   program emits a deposit event (tx signature, sender, amount). The ledger
+   credits `user:{wallet}` by the deposit amount. A ledger credit without a
    matching on-chain deposit event is a defect. No artificial deposit cap;
    only legal requirements of a target market can add one, and each is
    recorded per market.
@@ -186,7 +209,9 @@ after several wins, and the full balance is withdrawable in one request
    appended to the hash-chained match event log.
 4. **Settlement.** The ledger posts the result: escrow is debited; the
    winner (or both players on a draw) is credited; the fee goes to
-   `revenue:fee`. A receipt is signed for each payee.
+   `revenue:fee`. `settle_match` is the sole canonical Match settlement
+   instruction and independently enforces the Section 5.1 economics. A receipt
+   is signed for each payee.
 5. **Payout.** The receipt is submitted to the program (by the player or by
    the server on the player's behalf — permissionless), together with the
    account state transition of 8.6. The program checks signatures, expiry,
@@ -329,7 +354,7 @@ Base fields (as agreed):
 | Nonce | 16 bytes | Replay guard |
 | Epoch | u64 | Ledger epoch of posting |
 | Expiry | i64 (unix seconds) | Last valid submission time |
-| Signer signatures | two Ed25519 signatures, 64 bytes each | Threshold result authority (7.6) |
+| Signer signatures | three Ed25519 signatures, 64 bytes each | Threshold result authority (7.6) |
 
 Added fields required by this specification:
 
@@ -364,7 +389,7 @@ re-serialisation, invalidates the signatures.
   timing, so a reissued receipt (new nonce, new expiry) is accepted when
   its identity matches. Draw requires exactly two payouts, one per player,
   in canonical order: `player_a` then `player_b`.
-- The program checks: threshold signatures against the stored signer set,
+- The program checks: threshold signatures (3 of 3) against the stored signer set,
   `mint`, expiry (`now ≤ expiry` with a small clock tolerance), payee bound
   to claim seeds, per-receipt bound (7.3), targeted-freeze state of the
   claim/account, pause state, and claim PDA unused.
@@ -375,7 +400,7 @@ re-serialisation, invalidates the signatures.
 - The server ledger also dedupes by `(kind, id, payee)`. The on-chain PDA
   is the final authority; a ledger bug cannot pay twice.
 - A payout runs together with one account state transition (8.6), signed
-  by the same two signers. The receipt fixes `(kind, id, nonce, payee,
+  by the same three signers. The receipt fixes `(kind, id, nonce, payee,
   amount, transcript_hash)`; the transition fixes `(prev_seq, seq,
   prev_balance, new_balance)`. One receipt cannot be applied to a
   different balance state.
@@ -388,10 +413,11 @@ The program enforces only rules that come from the game or from safety:
   legal match payout under the locked stakes and fee, 5.1). This bounds one
   match receipt only; it is not a cap on a user's balance or withdrawal.
 - **Payee binding:** funds go only to the wallet named in the receipt.
-- **Threshold signatures:** each receipt carries two signatures from two
-  independent signers (settlement service and risk service, 2-of-3 scheme
-  proposed). Each signer first applies the attestation rule in 7.5 and
-  7.6. The signer set is set by the multisig.
+- **Threshold signatures:** each receipt carries three signatures, one from each of the three current
+  threshold signers (3 of 3), with separate keys in separate KMS/HSM
+  instances. Each signer first applies the attestation rule in 7.5 and 7.6.
+  The signer set is set by the 3-of-5 multisig. A receipt is valid only when
+  all three signatures verify against one active signer set.
 - **No other caps:** no per-user daily limit, no per-epoch outflow cap, no
   amount-based delay, no manual approval.
 
@@ -485,7 +511,7 @@ run of the verifier on transcript `T` confirms all of:
 3. the two action logs hold the same entries;
 4. replay of `T` gives result `R`;
 5. the payout list equals the 5.1 formula applied to `R`, including fee 0
-   on a draw;
+   on a draw (the program also enforces this on-chain in `settle_match`);
 6. each payee is the wallet bound to that player account;
 7. `(kind, id, payee)` is not already paid, and the account state
    transition (8.6) matches the program's current state.
@@ -496,13 +522,13 @@ and it does not mean *"the match was fair"*.
 
 ### 7.6 Signer independence
 
-Two signatures protect funds only if the two signers fail independently.
+Three signatures protect funds only if the three signers fail independently.
 Required properties of the signer set:
 
-- **Separate keys and custody:** each signer key lives in its own KMS/HSM,
-  in a separate cloud account with a separate administrator. No
-  credential, backup or recovery path is shared between two signers.
-- **Separate operations:** no single person can make two signers sign. Key
+- **Separate keys and custody:** each of the three signer keys lives in its
+  own KMS/HSM, in a separate cloud account with a separate administrator.
+  No credential, backup or recovery path is shared between any two signers.
+- **Separate operations:** no single person can make three signers sign. Key
   ceremonies use dual control. Signer-set changes need the 3-of-5 multisig
   and the upgrade timelock.
 - **Separate implementations:** at least two verifier implementations,
@@ -512,13 +538,14 @@ Required properties of the signer set:
   a precondition for a receipt.
 - **No manual override:** a signer has no "sign anyway" button. A failed
   check opens a dispute, not a bypass.
-- **Backup signer:** the third signer runs the same checks and acts when
-  one signer is unavailable. Any two of three can pay.
+- **No fallback:** all three signers must sign. There is no two-of-three
+  fallback. If one signer is unavailable, no receipt can be signed; the
+  incident is handled by dispute and recovery, not by lowering the threshold.
 - **Public trail:** every signature, refusal and freeze is logged with the
   transcript hash. Signer-rate anomalies alert the other signers.
 
-Limit, stated openly: if two of the three signers are compromised at the
-same time, or one operator runs all three with shared administration, the
+Limit, stated openly: if all three signers are compromised at the same
+time, or one operator runs all three with shared administration, the
 threshold gives no protection against that operator. Whether the signers
 are separate legal entities is part of the open signer-set item (Section
 13). The vault balance and the 6.5 solvency check bound the loss and make
@@ -551,10 +578,10 @@ legal basis:
 
 - **Program-owned vault:** no human key can move user funds. USDC leaves the
   vault only through a valid receipt, or through the exit path.
-- **Threshold receipts (2-of-3):** two independent signers, with separate
-  keys in separate KMS/HSM instances, must sign every receipt. Each signer
-  first replays the signed transcript (7.5, 7.6). One key or one service
-  is not enough to pay.
+- **Threshold receipts (3 of 3):** all three independent signers, with
+  separate keys in separate KMS/HSM instances, must sign every receipt. Each
+  signer first replays the signed transcript (7.5, 7.6). One or two keys or
+  services are not enough to pay.
 - **Multisig for admin:** program upgrade, signer-set changes and fee
   sweeps need the 3-of-5 multisig. Normal payouts need none of these.
 - **Monitoring on real signals:** alerts on duplicate claim attempts,
@@ -573,10 +600,13 @@ account state PDA: `frozen_until_slot`, `reason_code`, `evidence_hash`,
 `frozen_by`, `applied_slot`, and for R1–R4 `dispute_id` and
 `last_freeze_end`, plus per-account counters `frozen_total` (R1–R4 time in
 the current 30-day window) and `r5_market`. For R5 it also holds
-`basis_doc_hash` and `order_end_slot` (0 = no stated end). While
-`slot < frozen_until_slot` the program rejects every payout instruction for
-that account, normal and exit. Nothing else is blocked: other accounts,
-deposits and staking are unaffected.
+`basis_doc_hash`, a fixed-size `r5_market_hash` covering the market/order
+identifier, and `order_end_slot` (0 = no stated end). While a freeze is active the program rejects only the affected account's
+actual outgoing payouts: normal withdrawal and emergency exit. Nothing else is
+blocked: other accounts, deposits, new match reservations, existing match
+settlement, internal credits, epoch anchoring and administrative recovery are
+unaffected. Settlement and internal accounting continue even if one
+participant is frozen.
 
 **Allowed reasons.** The program accepts only these codes. Any other code
 fails.
@@ -632,7 +662,10 @@ product choices.
      two signer signatures, at least one from a signer who did not apply
      the freeze, plus a signature from the `legal_reviewer` key that the
      lift document is genuine. The `legal_reviewer` key is held outside the
-     signer set and is set or changed only by the multisig.
+     signer set and is set or changed only by the 3-of-5 multisig using the
+     admin timelock. The Legal Reviewer is a distinct role. There is no
+     single-signer fallback when the Legal Reviewer is unavailable; the
+     backup/recovery mechanism is an unresolved item for Phase 4D-5D review.
 - No single signer can shorten or lift an R5 hold. One signer or the
   guardian can apply it (above). The program enforces the signatures; the
   authenticity of the document is a legal review, recorded on-chain and open
@@ -647,19 +680,23 @@ public on-chain; mass freezes are visible to everyone.
 
 ### 8.5 Emergency stop and exit
 
-- **Pause:** the guardian can stop new deposits and new stakes on a real
-  incident. Payouts of undisputed balances and the exit path are not
-  blocked by a pause.
-- **Exit mode:** if epoch anchors stop (proposed trigger: no anchor for one
-  hour, or more than six missed epochs) or the guardian/multisig opens it,
-  the program lets a user withdraw from the latest anchored root with a
-  Merkle inclusion proof and no server or receipt (8.6). This is the
-  guarantee that funds are not trapped if the service stops.
+- **Pause:** new deposits and new match reservations stop on a real incident.
+  Pause is authorized by the Guardian or at least 3 of 5 configured Admins.
+  Unpause requires at least 3 of 5 configured Admins. Pause does not block
+  existing match settlement, normal withdrawals, standalone credits,
+  emergency exit, freeze/release, or administrative recovery. The exit path
+  stays open unless an active target freeze blocks it.
+- **Exit mode:** if epoch anchors stop (locked trigger: no anchor for 3,600
+  seconds, equivalent to more than six missed 10-minute epochs) or the
+  guardian or 3 of 5 Admins opens it, the program lets a user withdraw from
+  the latest anchored root with a Merkle inclusion proof and no server or
+  receipt (8.6). This is the guarantee that funds are not trapped if the
+  service stops.
 - **Double-payment rule:** exit mode and normal withdrawal share one
   on-chain spent state (8.6). Exit mode proves the anchored leaf was not
   paid after the anchor, not only that it existed.
 - **Admin safety:** program upgrade needs the multisig plus a timelock
-  (proposed 7 days). The target is an immutable program after audit.
+  (locked at 7 days). The target is an immutable program after audit.
 
 ### 8.6 One spent state for normal withdrawal and exit
 
@@ -670,12 +707,13 @@ Each transition checks the stored state before it writes.
 
 **State.**
 
-- Account PDA `["account", wallet]`: `{ seq: u64, balance: u64 }`, plus the
-  freeze fields of 8.4. `seq` increases on every applied non-exit change to
-  the wallet's ledger balance. An exit writes `seq = max(seq_leaf, state.seq)`
-  and balance 0 (see Exit payout rule below); this is the one transition that
-  can keep `seq` unchanged. The ledger tracks the same `seq`; each leaf
-  carries `(balance, seq)` (6.1).
+- Account PDA `["account", wallet]`: `{ seq: u64, available: u64, reserved: u64 }`,
+  plus the freeze fields of 8.4. The free balance used by withdrawals is
+  `available`; `reserved` is stake locked in an open match. `seq` increases on
+  every applied non-exit change to the wallet's ledger balance. An exit writes
+  `seq = max(seq_leaf, state.seq)` and `available = 0` (see Exit payout rule
+  below); this is the one transition that can keep `seq` unchanged. The ledger
+  tracks the same `seq`; each leaf carries `(balance, seq)` (6.1).
 - Claim PDA `["claim", kind, id, payee]`: its existence means "used".
   `kind` is `match_payout`, `withdrawal` or `exit`; `id` is `match_id`, the
   withdrawal ID, or the leaf hash for an exit.
@@ -687,13 +725,15 @@ Each transition checks the stored state before it writes.
 
 | Transition | Preconditions | Effect |
 |---|---|---|
-| `deposit(w, d)` | `d > 0`, not paused | vault += d, deposit event; account state unchanged |
+| `deposit(w, d)` | `d > 0`, not paused | transfer USDC into the vault; `available += d` (exact amount); `seq += 1` exactly once; `reserved` unchanged; deposit event |
 | `credit(w, p_seq, p_bal, s, b)` | state = `(p_seq, p_bal)`; `s > p_seq`; `b ≥ p_bal` | state := `(s, b)` |
 | `withdraw(w, p_seq, p_bal, s, b, amount, receipt)` | state = `(p_seq, p_bal)`; receipt valid (7.1–7.3) with `kind` = `match_payout` or `withdrawal`; `amount > 0`; `s > p_seq`; `b = p_bal − amount`; claim unused; account not frozen | claim marked used; `amount` paid to `w`; state := `(s, b)` |
 | `exit(w, E, leaf, proof)` | `E` is the latest epoch record; leaf valid for `E.liability_root`; exit mode active; account not frozen; claim unused; `payout > 0` per the rule below | claim marked used; `payout` paid to `w`; state := `(seq', 0)` |
-| `freeze` / `release` | 8.4 | writes or clears the freeze fields |
+| `reserve_match(match, s)` | not paused, exit mode false, both players sign, `s` in {1, 2, 5, 10} USDC, both `available >= s`; no freeze check | each `available -= s`, `reserved += s`, `seq += 1`; create `MatchEscrow` |
+| `settle_match(match)` | `MatchEscrow` open, receipt identity matches, both states match, `reserved >= stake` for both; no pause, exit-mode or freeze check; on-chain economics enforced | both `reserved -= stake`, winner/draw credits `available`, `seq += 1` each; `MatchEscrow` terminal; `FeeLiability` += computed fee |
+| `freeze` / `release` | 8.4 | writes or clears the freeze fields; freezes only outgoing payouts |
 
-**Normal path.** A payout is a state transition signed by the two-of-three
+**Normal path.** A payout is a state transition signed by the three-of-three threshold
 signers. `credit` raises the balance with no transfer. `withdraw` pays
 `amount = prev_balance − balance` to the wallet and writes the new state;
 `amount` can be any value up to the whole `prev_balance`. A receipt (7.1)
@@ -748,7 +788,7 @@ total paid must be the same in each case.
 | O4 | `exit` then `exit` | First pays and sets balance 0. Second pays 0 and fails; the claim PDA is also used. |
 | O5 | `withdraw` then `withdraw` on the same prev state | Second fails `prev_*`. Built on the new state, the amounts add up to at most the balance. |
 | O6 | `credit` + `withdraw` in one transaction | Atomic: both preconditions check against the intermediate state; all or nothing. |
-| O7 | `deposit` beside any payout | Deposit touches the vault and emits an event only. Its ledger credit lands in a later `seq` and leaf. A payout before that credit pays nothing for it; no double pay. |
+| O7 | `deposit` beside any payout | Deposit transfers USDC into the vault, raises the depositor's `available` by the exact amount and increments `seq` once. A payout built on an older state pays nothing for it; a payout built after it uses the raised balance. No double pay. |
 | O8 | `freeze` beside `withdraw` | Serialized on the same PDA. If freeze lands first, payout fails. If payout lands first, the freeze covers the remaining balance. |
 | O9 | Anchor beside a state change | The anchor records `(seq, balance)` and moves no money. If it is older, the third branch above applies. If it is newer than the state, the first branch applies and any pending transition is rebuilt on the new state. |
 | O10 | Old anchor leaf after many transitions | Rejected: only the latest epoch root is accepted; the `seq` rule would still hold for it. |
@@ -818,7 +858,7 @@ balance if they want a serverless exit.
 |---|---|---|---|
 | A1 | Duplicate or re-serialised receipt | Claim PDA + nonce + ledger dedupe | None inside the program |
 | A2 | Forged receipt | Signature verify, stored signer set only | None without signer keys |
-| A3 | One signer key stolen | Threshold receipts (2-of-3), separate KMS/HSM, signer-rate alerts, targeted freeze | Needs two keys; loss bounded by time to detection |
+| A3 | One signer key stolen | Threshold receipts (3 of 3), separate KMS/HSM, signer-rate alerts, targeted freeze | Needs all three keys; loss bounded by time to detection |
 | A4 | Omitted user in root | On-chain deposit registry; non-inclusion + earlier inclusion proof | Needs the user or an auditor to check |
 | A5 | Inflated balance | Conservation I1–I2 and solvency check fail; ledger entries give evidence | Detection depends on publication checks |
 | A6 | Fake depositor used to hide funds | Fake liability raises `total_liabilities` without raising the vault | Fails solvency check |
@@ -840,7 +880,7 @@ balance if they want a serverless exit.
 | A22 | Signer signs without checking | Each signer runs its own verifier; no override; a refusal is logged and alerts the other signers | Two signers must fail together (7.6) |
 | A23 | Freeze abused to block a user | Only R1–R5 with an evidence hash; R1–R4 max 72 h, auto-expire; re-freeze needs new evidence, an open dispute, two signers and a 144 h cap; R5 needs a legal basis; public on-chain | Up to 144 h delay on repeated wrong R1–R4 signals; R5 lasts as long as the order |
 | A24 | Move sent but not acknowledged by any log | Client retries both logs; one valid `ack` is enough; the signed move stays on the user's device as dispute evidence | If both logs refuse to acknowledge, the move is not recorded; dispute needed |
-| A25 | One signer lifts a legal hold | R5 lifts only at the order's end slot or with two signers (one non-applicant) plus the legal reviewer key | Compromised legal reviewer key plus two signers |
+| A25 | One signer lifts a legal hold | R5 lifts only at the order's end slot or with two signers (one non-applicant) plus the distinct legal reviewer key; reviewer changes use the admin timelock | Compromised legal reviewer key plus two signers |
 
 Failure conditions that must stop new matches or new deposits:
 reconciliation mismatch (I1–I5), solvency gap, anchor lag over the exit
@@ -879,15 +919,22 @@ Each criterion is testable and must have evidence before mainnet.
   including a balance above 19.60, pays in one request with no amount-based
   delay, no daily counter and no manual approval. Match count per user has
   no cap.
-- **AC-12 Key separation and threshold signatures.** The receipt signers
-  cannot move funds alone; no single key can release a payout; the vault
-  authority is a multisig and is not a receipt signer.
+- **AC-12 Key separation and threshold signatures.** All three receipt
+  signers are required; no single key and no pair of keys can release a
+  payout; the vault authority is a multisig and is not a receipt signer.
 - **AC-13 Targeted freeze.** A freeze needs an R1–R5 code and an evidence
-  hash, covers only the affected account, notifies the user, expires by
-  itself for R1–R4 or follows the legal basis for R5, and has an appeal path.
-- **AC-14 Pause and exit.** Pause stops new risk but not undisputed exits;
-  exit mode pays a valid inclusion proof with no server; exit mode cannot
-  double-pay an amount already paid (shared state, 8.6).
+  hash, blocks only the affected account's outgoing payouts (normal
+  withdrawal and emergency exit), does not block deposit, new match
+  reservation, existing settlement, internal credit, epoch anchoring or admin
+  recovery, notifies the user, expires by itself for R1–R4 or follows the
+  legal basis for R5, and has an appeal path.
+- **AC-14 Pause and exit.** Pause stops new deposits and new match
+  reservations (Guardian or 3 of 5 Admins) but not existing settlement,
+  normal withdrawals, standalone credits, freeze/release, administrative
+  recovery or emergency exit. Emergency exit is not blocked by Pause but is
+  blocked by an active target Freeze. Exit mode pays a valid inclusion proof
+  with no server; exit mode cannot double-pay an amount already paid (shared
+  state, 8.6).
 - **AC-15 Immutability.** Production DB roles cannot UPDATE or DELETE;
   the hash chain verifies from genesis to the latest anchor.
 - **AC-16 Fee correctness.** Every tier, win and draw pays exactly the
@@ -912,22 +959,26 @@ Each criterion is testable and must have evidence before mainnet.
   `Paid(w) + state.balance(w) = C(w)` holds; a stale leaf never pays less
   than `state.balance` or more than `C(w)`; a withdrawal after an exit
   claim starts from balance 0; a replayed receipt fails.
-- **AC-23 Signer independence.** The two signers of a receipt are shown to
+- **AC-23 Signer independence.** The three signers of a receipt are shown to
   have separate keys, separate KMS/HSM administration domains and separate
-  verifier implementations. No single credential or person can make two
+  verifier implementations. No single credential or person can make three
   signers sign. A refusal is logged.
 - **AC-24 Freeze bounds.** The program rejects a hold over 72 h for
   R1–R4, rejects a missing or reused evidence hash, rejects a code outside
-  R1–R5, auto-releases at expiry, lets a different signer lift at once, and
-  rejects an R1–R4 re-freeze that lacks a new hash, an open dispute, two
-  signers, or that passes the 144-hour cap.
+  R1–R5, auto-releases at expiry, lets a different signer lift at once,
+  blocks only outgoing payouts for the affected account, and rejects an
+  R1–R4 re-freeze that lacks a new hash, an open dispute, two signers, or
+  that passes the 144-hour cap.
 - **AC-25 Action-log completeness.** Each log returns a signed `ack`, cannot
   remove an acknowledged move without a public contradiction with its
   checkpoints, and two logs' checkpoints expose a moved or missing entry.
   Both logs' entry sets must match before a transcript can settle.
 - **AC-26 Legal hold.** An R5 hold cannot be lifted or shortened by one
   signer; it releases only at the order's end slot or with the lift-document
-  rule (two signers, one non-applicant, legal reviewer key). R5 time is
+  rule (two signers, one non-applicant, legal reviewer key). The Legal
+  Reviewer is a distinct role, changes use the admin timelock, market/order
+  identifiers and legal evidence use fixed-size cryptographic hashes, and
+  there is no single-signer fallback for reviewer unavailability. R5 time is
   excluded from the 144-hour R1–R4 cap.
 
 ## 13. Open items and the legal gate
@@ -942,11 +993,12 @@ grants no permission to hold or move user funds.
 Open design items:
 
 1. Independent adjudicator: body, selection, binding decisions, funding.
-2. Signer set: 2-of-3 is proposed; organizational independence (separate
+2. Signer set: 3 of 3 is locked; organizational independence (separate
    legal entities versus separate systems under one operator) and
-   production key custody.
-3. Exit trigger parameters: proposed one hour without an anchor or six
-   missed epochs.
+   production key custody remain open.
+3. Exit trigger parameters: locked at 3,600 seconds after the last valid
+   epoch anchor (equivalent to six missed 10-minute epochs); no change
+   without an explicit new policy decision.
 4. Operator reserve size and use.
 5. Handling of delisted jurisdictions, account recovery, and USDC freeze
    incidents.
@@ -956,7 +1008,10 @@ Open design items:
    needs these locked values from the gameplay specification.
 9. Serverless exit fee: user-paid SOL or a published relayer.
 10. Legal reviewer key: holder, backup, and how a lift document is checked
-    (8.4).
+    (8.4). Changes use the admin timelock. Market/order identifiers and
+    legal evidence references use fixed-size cryptographic hashes. There is
+    no single-signer fallback for reviewer unavailability; the backup/recovery
+    mechanism is unresolved and is recorded for Phase 4D-5D review.
 
 Closed in this revision: transcript completeness and action-log
 acknowledgements (7.5), the formal state model, exit rule and ordering
