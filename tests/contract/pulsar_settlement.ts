@@ -5445,6 +5445,7 @@ describe("pulsar_settlement", () => {
     authIxIndex?: number;
     newEpochOverride?: PublicKey;
     payerOverride?: Keypair;
+    feePayerOverride?: Keypair;
     customMessages?: Buffer[];
   }): Promise<{ ok: boolean; err: any; sig: string | null; epoch: number; newEpoch: PublicKey }> {
     const eh = await program.account.epochHead.fetch(EPOCH_HEAD_PDA);
@@ -5469,6 +5470,7 @@ describe("pulsar_settlement", () => {
     });
     if (opts.tamper) msg = opts.tamper(msg);
     const txPayer = opts.payerOverride ?? payer;
+    const txFeePayer = opts.feePayerOverride ?? txPayer;
     let edIx: TransactionInstruction;
     if (opts.customMessages) {
       const sigs = opts.authSigners.map((k, i) =>
@@ -5500,11 +5502,16 @@ describe("pulsar_settlement", () => {
       })
       .instruction();
     const tx = new Transaction().add(edIx, ix);
-    tx.feePayer = txPayer.publicKey;
+    tx.feePayer = txFeePayer.publicKey;
     tx.recentBlockhash = (await conn.getLatestBlockhash()).blockhash;
-    tx.sign(txPayer);
+    tx.sign(
+      ...(txFeePayer.publicKey.equals(txPayer.publicKey)
+        ? [txFeePayer]
+        : [txFeePayer, txPayer])
+    );
+    let sig: string | null = null;
     try {
-      const sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: true, maxRetries: 2 });
+      sig = await conn.sendRawTransaction(tx.serialize(), { skipPreflight: true, maxRetries: 2 });
       for (let i = 0; i < 80; i++) {
         const resp = await conn.getSignatureStatuses([sig], { searchTransactionHistory: true });
         const st = resp.value[0];
@@ -5516,9 +5523,9 @@ describe("pulsar_settlement", () => {
         }
         await sleep(250);
       }
-      throw new Error("not confirmed");
+      return { ok: false, err: new Error("not confirmed"), sig, epoch, newEpoch };
     } catch (e) {
-      return { ok: false, err: e, sig: null, epoch, newEpoch };
+      return { ok: false, err: e, sig, epoch, newEpoch };
     }
   }
 
@@ -5629,10 +5636,16 @@ describe("pulsar_settlement", () => {
     const poorBefore = BigInt(await conn.getBalance(poor.publicKey));
     assert.isAbove(Number(poorBefore), 0, "poor payer must be funded");
     assert.equal(poorBefore, BigInt(poorAmount), "poor payer funded amount");
+    const feePayerBefore = BigInt(await conn.getBalance(payer.publicKey));
 
-    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch, payerOverride: poor, leafCount: 0 });
+    // The funded provider wallet pays the transaction fee; the poor account is
+    // the instruction payer and must fail the rent top-up.
+    const res = await anchorAttempt({ authSigners: [signers[0], signers[1]], epoch, payerOverride: poor, feePayerOverride: payer, leafCount: 0 });
     assert.isFalse(res.ok, "expected failure");
-    assert.isNotNull(res.sig, "failed anchor transaction must have a signature");
+    assert.isNotNull(
+      res.sig,
+      `failed anchor transaction must have a signature; err=${String((res.err as any)?.message ?? JSON.stringify(res.err))}`
+    );
 
     // Confirm the expected on-chain failure.
     const txInfo = await txMeta(res.sig!);
@@ -5646,20 +5659,23 @@ describe("pulsar_settlement", () => {
         failureText.includes("\"custom\": 1"),
       `expected insufficient funds failure, got ${JSON.stringify(txInfo.meta?.err)}. logs:\n${logs}`
     );
-    assert.equal(txPayerKey(txInfo), poor.publicKey.toBase58(), "fee payer");
+    assert.equal(txPayerKey(txInfo), payer.publicKey.toBase58(), "fee payer");
 
-    // Balance rollback: only the transaction fee leaves the payer.
+    // Balance rollback: only the transaction fee leaves the fee payer; the
+    // instruction payer loses nothing and no other account balance changes.
     const eb = await exactTxBalances(res.sig!);
     assert.equal(BigInt(txInfo.meta!.fee), eb.fee, "meta fee must match raw balances fee");
     assert.isTrue(eb.fee > 0n, "fee must be positive");
-    assert.equal(eb.pre[0] - eb.post[0], eb.fee, "payer must lose exactly the transaction fee");
+    assert.equal(eb.pre[0] - eb.post[0], eb.fee, "fee payer must lose exactly the transaction fee");
     assert.deepEqual(
       eb.post.slice(1),
       eb.pre.slice(1),
       "no other account may gain or lose lamports (no rent transfer)"
     );
+    const feePayerAfter = BigInt(await conn.getBalance(payer.publicKey));
+    assert.equal(feePayerBefore - feePayerAfter, eb.fee, "fee payer balance rollback accounting for fee");
     const poorAfter = BigInt(await conn.getBalance(poor.publicKey));
-    assert.equal(poorBefore - poorAfter, eb.fee, "payer balance rollback accounting for fee");
+    assert.equal(poorAfter, poorBefore, "instruction payer must be unchanged (no rent transfer)");
 
     // EpochHead must be completely unchanged.
     const ehAfter = await accountData(EPOCH_HEAD_PDA, "epoch_head");
