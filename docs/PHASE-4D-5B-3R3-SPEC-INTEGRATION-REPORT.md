@@ -409,7 +409,7 @@ Validation:
 - No tests run (documentation-only phase).
 - No account layout or program behavior changed.
 
-Final HEAD: db02033 (integration commit; amended commit hash follows). Starting HEAD was
+Final HEAD: this commit (recorded by git rev-parse HEAD after commit). Starting HEAD was
 `74229e106ef6198ec6e562f2e47f20db8aa6242a`.
 
 ## 8. Final verdict
