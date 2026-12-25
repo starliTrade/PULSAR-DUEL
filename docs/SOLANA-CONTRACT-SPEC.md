@@ -1143,26 +1143,32 @@ Checks:
   zero; an odd promoted node adds no step;
 - `leaf_count > 0`;
 - account is not frozen;
-- load state `S = (state.seq, state.balance)` or `(0, 0)` if absent;
-- compute payout and new sequence by Settlement 8.6:
-  - `leaf_seq > S.seq`: payout = `leaf_balance`; new = `(leaf_seq, 0)`;
-  - `leaf_seq == S.seq`: require `leaf_balance == S.balance`; payout =
-    `leaf_balance`; new = `(S.seq, 0)`;
-  - `leaf_seq < S.seq`: payout = `S.balance`; new = `(S.seq, 0)`;
-- reject `payout == 0`; reject a `seq` mismatch with equal seq and different
-  balance;
+- load state `S = (state.seq, state.available, state.reserved)` or
+  `(0, 0, 0)` if absent;
+- compute payout and new sequence by Settlement 8.6 (Option C — Fresh Branch
+  removed):
+  - `leaf_seq > S.seq`: reject (`LeafStateMismatch` / E40). No payout, no
+    state write, no transfer.
+  - `leaf_seq == S.seq`: require `leaf_balance == S.available` AND
+    `leaf_reserved == S.reserved` (else E40); payout = `leaf_balance`;
+    new = `(S.seq, 0, S.reserved)`.
+  - `leaf_seq < S.seq`: payout = `S.available`; new = `(S.seq, 0,
+    S.reserved)`.
+- reject `payout == 0` (E41); reject an equal-seq mismatch in available or
+  reserved (E40);
 - `claim` PDA matches `["claim", 2, leaf, wallet]` and is empty;
 - destination is the USDC associated token account of wallet.
 
-Order: create claim; create/write account state to `(max(leaf_seq, S.seq),
-0)`; transfer payout; emit `ExitEvent { wallet, epoch, leaf, payout, ... }`.
+Order: create claim; create/write account state to `(S.seq, 0,
+S.reserved)` (reserved preserved); transfer payout; emit `ExitEvent { wallet,
+epoch, leaf, payout, ... }`.
 
 The exit claim remains valid only for the latest epoch. A later epoch makes
 the old proof fail `epoch == head.epoch` even if its leaf was never spent. If
 the account state is newer than the leaf, the stale leaf pays only the state
 balance. The claim PDA still prevents a second claim for the same leaf.
 
-`seq` does not increase on exit at equal or stale leaf. This is the one
+`seq` does not increase on exit in either remaining branch. This is the one
 exception to "seq increases on every applied change". Settlement 8.6's
 explicit exit rule is followed. See Section 14.
 

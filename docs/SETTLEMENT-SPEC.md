@@ -712,9 +712,10 @@ Each transition checks the stored state before it writes.
   plus the freeze fields of 8.4. The free balance used by withdrawals is
   `available`; `reserved` is stake locked in an open match. `seq` increases on
   every applied non-exit change to the wallet's ledger balance. An exit writes
-  `seq = max(seq_leaf, state.seq)` and `available = 0` (see Exit payout rule
-  below); this is the one transition that can keep `seq` unchanged. The ledger
-  tracks the same `seq`; each leaf carries `(balance, seq)` (6.1).
+  `seq = state.seq` (unchanged) and `available = 0`, preserving `reserved`
+  (see Exit payout rule below); this is the one transition that keeps `seq`
+  unchanged. The ledger tracks the same `seq`; each leaf carries `(balance,
+  seq)` (6.1).
 - Claim PDA `["claim", kind, id, payee]`: its existence means "used".
   `kind` is `match_payout`, `withdrawal` or `exit`; `id` is `match_id`, the
   withdrawal ID, or the leaf hash for an exit.
@@ -729,7 +730,7 @@ Each transition checks the stored state before it writes.
 | `deposit(w, d)` | `d > 0`, not paused | transfer USDC into the vault; `available += d` (exact amount); `seq += 1` exactly once; `reserved` unchanged; deposit event |
 | `credit(w, p_seq, p_bal, s, b)` | state = `(p_seq, p_bal)`; `s > p_seq`; `b ≥ p_bal` | state := `(s, b)` |
 | `withdraw(w, p_seq, p_bal, s, b, amount, receipt)` | state = `(p_seq, p_bal)`; receipt valid (7.1–7.3) with `kind` = `match_payout` or `withdrawal`; `amount > 0`; `s > p_seq`; `b = p_bal − amount`; claim unused; account not frozen | claim marked used; `amount` paid to `w`; state := `(s, b)` |
-| `exit(w, E, leaf, proof)` | `E` is the latest epoch record; leaf valid for `E.liability_root`; exit mode active; account not frozen; claim unused; `payout > 0` per the rule below | claim marked used; `payout` paid to `w`; state := `(seq', 0)` |
+| `exit(w, E, leaf, proof)` | `E` is the latest epoch record; leaf valid for `E.liability_root`; exit mode active; account not frozen; claim unused; `payout > 0` per the rule below | claim marked used; `payout` paid to `w`; state := `(seq', 0, state.reserved)` (reserved preserved) |
 | `reserve_match(match, s)` | not paused, exit mode false, both players sign, `s` in {1, 2, 5, 10} USDC, both `available >= s`; no freeze check | each `available -= s`, `reserved += s`, `seq += 1`; create `MatchEscrow` |
 | `settle_match(match)` | `MatchEscrow` open, receipt identity matches, both states match, `reserved >= stake` for both; no pause, exit-mode or freeze check; on-chain economics enforced | both `reserved -= stake`, winner/draw credits `available`, `seq += 1` each; `MatchEscrow` terminal; `FeeLiability` += computed fee |
 | `freeze` / `release` | 8.4 | writes or clears the freeze fields; freezes only outgoing payouts |
@@ -753,25 +754,47 @@ epoch record on-chain. Earlier roots are rejected. So a wallet has exactly
 one usable exit leaf at any time, and no old leaf can revive a spent
 balance.
 
-**Exit payout rule (closes the stale-leaf residual).** Let
-`L = (seq_leaf, balance_leaf)` be the leaf from the latest epoch record and
-`S = (state.seq, state.balance)` the stored state.
+**Exit payout rule (Option C — Fresh Branch removed).** Let
+`L = (seq_leaf, balance_leaf, reserved_leaf)` be the leaf from the latest
+epoch record and `S = (state.seq, state.balance, state.reserved)` the stored
+state. `AccountState` is mandatory for Emergency Exit in v1; an absent
+account is treated as `S = (0, 0, 0)` and cannot exit (see below).
 
-- If `seq_leaf > state.seq`: payout = `balance_leaf`; new state =
-  `(seq_leaf, 0)`.
-- If `seq_leaf = state.seq`: accept only if `balance_leaf = state.balance`;
-  payout = `balance_leaf`; new state = `(state.seq, 0)`.
+- If `seq_leaf > state.seq`: reject (`LeafStateMismatch` / E40). No payout,
+  no state write, no transfer. The Fresh Branch is removed: an anchor never
+captures a seq greater than the on-chain state for an existing account, so
+  this case is reachable only for absent accounts or a malformed root.
+- If `seq_leaf = state.seq`: require `balance_leaf = state.balance` AND
+  `reserved_leaf = state.reserved` (else E40); payout = `balance_leaf`;
+  new state = `(state.seq, 0, state.reserved)`. Reserved is preserved from
+  `state.reserved` and is never overwritten by the leaf.
 - If `seq_leaf < state.seq`: payout = `state.balance`; new state =
-  `(state.seq, 0)`.
-- Reject when payout = 0.
+  `(state.seq, 0, state.reserved)`. Leaf amounts are ignored for payout;
+  reserved is preserved from `state.reserved`.
+- Reject when payout = 0 (E41).
 
-Why the third branch is safe: the leaf can be older than the state only
-because a transition happened after the anchor. That transition either paid
-the user (a withdrawal already sent) or raised the balance (a credit not
-yet anchored). `state.balance` is what the program itself already holds as
-owed to this wallet. So a fresh leaf can top the state up, and a stale leaf
-never lowers it. The earlier rule "withdraw the full balance while anchors
-are stale" is removed.
+**Absent accounts.** An account with no on-chain `AccountState` has
+`S = (0, 0, 0)`. A leaf with `seq_leaf = 0` and `balance_leaf > 0` fails
+the equal branch (balance mismatch, E40); a leaf with `seq_leaf > 0` is
+rejected (no Fresh Branch, E40). So an absent account never exits. This is
+correct: an absent account has no on-chain liability in v1 (no close or
+migration path).
+
+**Reserved.** `state.reserved` is always preserved on exit; it is never
+overwritten by `leaf_reserved`. The leaf's reserved is a commitment check
+(equal branch only), not a write source. The R1 guard
+`leaf_reserved >= state.reserved` is removed (it lived only in the removed
+Fresh Branch).
+
+Why the remaining branches are safe: the leaf can be older than the state
+only because a transition happened after the anchor. That transition either
+paid the user (a withdrawal already sent) or raised the balance (a credit
+not yet anchored). `state.balance` is what the program itself already holds
+as owed to this wallet. So a stale leaf never lowers the payout, and there
+is no branch that can top the state up from a leaf. The earlier rule
+"withdraw the full balance while anchors are stale" is removed. `seq` does
+not increase on exit in either remaining branch (`new_seq = state.seq`);
+this is the one exception to "seq increases on every applied change".
 
 **Ledger rule.** The ledger reads the account state before it builds any
 transition. If `prev_*` does not match, the transition fails and the
@@ -791,7 +814,7 @@ total paid must be the same in each case.
 | O6 | `credit` + `withdraw` in one transaction | Atomic: both preconditions check against the intermediate state; all or nothing. |
 | O7 | `deposit` beside any payout | Deposit transfers USDC into the vault, raises the depositor's `available` by the exact amount and increments `seq` once. A payout built on an older state pays nothing for it; a payout built after it uses the raised balance. No double pay. |
 | O8 | `freeze` beside `withdraw` | Serialized on the same PDA. If freeze lands first, payout fails. If payout lands first, the freeze covers the remaining balance. |
-| O9 | Anchor beside a state change | The anchor records `(seq, balance)` and moves no money. If it is older, the third branch above applies. If it is newer than the state, the first branch applies and any pending transition is rebuilt on the new state. |
+| O9 | Anchor beside a state change | The anchor records `(seq, balance)` and moves no money. An anchor never captures a seq greater than the on-chain state for an existing account. If the state change lands after the anchor, the state is newer and the stale branch applies. If the state change lands before the anchor, the anchor captures it and the equal branch applies. |
 | O10 | Old anchor leaf after many transitions | Rejected: only the latest epoch root is accepted; the `seq` rule would still hold for it. |
 
 **Invariant to prove (AC-22).** Let `Paid(w)` be total USDC sent to `w` by
