@@ -1122,13 +1122,7 @@ pub mod pulsar_settlement {
         require!(st_a.wallet == player_a, ErrorCode::WalletMismatch);
         require!(st_b.wallet == player_b, ErrorCode::WalletMismatch);
 
-        // frozen check (E45) for both players
-        let active_a = (st_a.freeze_kind == 1 && now_ts < st_a.frozen_until)
-            || (st_a.freeze_kind == 2 && (st_a.order_end == 0 || now_ts < st_a.order_end));
-        require!(!active_a, ErrorCode::Frozen);
-        let active_b = (st_b.freeze_kind == 1 && now_ts < st_b.frozen_until)
-            || (st_b.freeze_kind == 2 && (st_b.order_end == 0 || now_ts < st_b.order_end));
-        require!(!active_b, ErrorCode::Frozen);
+        // Freeze does not block reserve_match per approved settlement spec.
 
         // available >= stake (E21)
         require!(st_a.available >= stake, ErrorCode::StateBalanceUnderflow);
@@ -1499,13 +1493,7 @@ pub mod pulsar_settlement {
         require!(st_a.wallet == player_a, ErrorCode::WalletMismatch);
         require!(st_b.wallet == player_b, ErrorCode::WalletMismatch);
 
-        // frozen checks
-        let active_a = (st_a.freeze_kind == 1 && now_ts < st_a.frozen_until)
-            || (st_a.freeze_kind == 2 && (st_a.order_end == 0 || now_ts < st_a.order_end));
-        require!(!active_a, ErrorCode::Frozen);
-        let active_b = (st_b.freeze_kind == 1 && now_ts < st_b.frozen_until)
-            || (st_b.freeze_kind == 2 && (st_b.order_end == 0 || now_ts < st_b.order_end));
-        require!(!active_b, ErrorCode::Frozen);
+        // Freeze does not block settle_match per approved settlement spec.
 
         // transition prev checks
         require!(a_prev_seq == st_a.seq, ErrorCode::StatePrevMismatch);
