@@ -13,10 +13,15 @@ cap (8.4).
 
 Revision 3.1 (contract-spec consistency): clarifies that one signer or the
 guardian can apply an R5 hold, and that an exit keeps `seq` at
-`max(seq_leaf, state.seq)` (8.4, 8.6).
+`state.seq` (8.4, 8.6).
 
 Revision 3.2 (historical, superseded by Revision 4): pause blocks new deposits
-only. `credit` stays open so undisputed payouts are not blocked by pause (8.5, 8.6).
+only. The `credit_flag == 1` balance-increase path is removed from v1; `credit`
+is not a v1 withdrawal transition (8.6, R12).
+
+Revision 4.1 (R13): closes withdrawal signed-message versioning audit
+(decided Option B), kind 0 consistency, stale credit semantics, and
+accounting proof scope.
 
 Revision 4 (Phase 4D-5B-0 policy lock): authoritative policy lock. Pause blocks
 new deposits and new match reservations (Guardian or 3 of 5 Admins; unpause 3 of
@@ -24,7 +29,21 @@ new deposits and new match reservations (Guardian or 3 of 5 Admins; unpause 3 of
 exit) for the affected account. On-chain `settle_match` independently enforces
 the Section 5.1 economics. Deposit atomically raises `available` and `seq`.
 `reserve_match` enforces stake tiers. Signer threshold is 2 of 3. Timing
-constants are locked. Legacy `withdraw(kind=0)` is not production-callable.
+constants are locked. Legacy `withdraw(kind=0)` is disabled/removed from production v1;
+`settle_match` is the only canonical match settlement path. Production
+builds reject kind 0 with E24. Historical records are preserved; historical
+regression coverage is isolated from production execution and is not a
+supported production path.
+
+Revision 4.2 (Architecture Baseline Normalization v1): removes remaining
+specification contradictions and normalizes both specifications. Locks the
+`pulsar-withdraw-v1` signed-message byte layout with `credit_flag == 0`
+(Option B, no new version); normalizes the exit Claim ID to `epoch`; moves
+the freeze hold to a separate `FreezeState` PDA so freeze never creates
+`AccountState`; uses Unix seconds for all time windows; adds a
+pre-authorized backup Legal Reviewer key; adopts sponsored permissionless
+Exit (D16); and records withdrawal-ID global uniqueness and reserved-match
+exits as explicit OPEN pre-Mainnet items.
 
 Design principle (locked): **Maximum Freedom × Maximum Security.**
 
@@ -82,7 +101,9 @@ Out of scope (and not implied by this document):
 | Stakes | 1 / 2 / 5 / 10 USDC |
 | Signer threshold | 2 of 3 threshold signers |
 | Pause | Blocks new deposits and new match reservations; Guardian or 3 of 5 Admins; unpause 3 of 5 Admins |
-| Freeze | Blocks only outgoing payouts for the affected account |
+| Freeze | Blocks only outgoing payouts (`withdraw`, `exit`) for the affected account; never creates `AccountState` |
+| Withdrawal wire format | `pulsar-withdraw-v1` kept, including `credit_flag` byte; `credit_flag` must be 0; value 1 rejected with E24; no credit-prefix fields parsed; no new version |
+| Exit SOL fees (D16) | Sponsored permissionless Exit: service relayer or any third party may pay SOL fees; destination is fixed to the wallet; no discretionary authority for relayers |
 | Locked timing | Exit timeout 3,600 s; admin timelock 7 days; signer overlap 24 h; receipt clock tolerance 60 s; R1–R4 hold max 72 h; rolling 30-day max 144 h |
 | Fee sweep | Separate pre-mainnet requirement; no instruction in this phase |
 | Game rules | Version A, locked; cap 10 rounds; energy tie-break |
@@ -104,7 +125,7 @@ Out of scope (and not implied by this document):
 | Transcript | Hash-chained record of a match: consents, acknowledged moves, timeouts with absence proofs, result |
 | Action log | Independent append-only log of match entries held by one signer side (settlement log L1, risk log L2) |
 | Acknowledgement (`ack`) | Signed reply from an action log that it accepted a move, with receive time and log index |
-| Legal reviewer | Key role outside the signer set that confirms a legal-hold lift document |
+| Legal reviewer | Key role outside the signer set that confirms a legal-hold lift document. A pre-authorized backup key holds the same power; both are set or changed only by 3-of-5 Admins with the admin timelock |
 | `match_id` | Random 32-byte unique match identifier |
 | `nonce` | Random unique value per receipt; second replay guard |
 | Risk signal | A concrete, recorded fact that indicates possible fraud, key compromise or a ledger defect |
@@ -260,11 +281,38 @@ deletes a posted entry.
 
 ### 6.1 Leaf and tree
 
-- Leaf: `leaf = SHA-256("pulsar-liability-v2" || pubkey(32 bytes) || balance_u64_le || seq_u64_le)`.
-  One leaf per wallet with balance > 0, **sorted by pubkey bytes ascending**.
-  `seq` is the account sequence number that also controls payouts (8.6):
-  the leaf states how much was owed at that sequence, so an exit claim can
-  prove the balance was not paid after the anchor.
+- Leaf v3: `leaf_hash = SHA-256(preimage)` where the preimage is exactly 155
+  bytes, all integers little-endian, fixed width, no padding, no NUL:
+
+  | Offset | Field | Width (bytes) | Rule |
+  |---|---|---|---|
+  | 0 | `LEAF_PREFIX` | 19 | ASCII `"pulsar-liability-v3"` |
+  | 19 | `program_id` | 32 | Current program ID raw bytes |
+  | 51 | `domain` | 32 | `config.domain` raw bytes |
+  | 83 | `wallet` | 32 | Wallet public key raw bytes (AccountState PDA seed) |
+  | 115 | `available` | 8 | u64 LE, micro-USDC |
+  | 123 | `reserved` | 8 | u64 LE, micro-USDC |
+  | 131 | `total_liability` | 8 | u64 LE, must equal checked `available + reserved` |
+  | 139 | `seq` | 8 | u64 LE, AccountState sequence snapshot |
+  | 147 | `epoch` | 8 | u64 LE, epoch number of the snapshot |
+
+  `LEAF_PREFIX = "pulsar-liability-v3"`. `program_id` and `domain` bind the
+  leaf to one deployment and one program; `wallet` binds it to one account;
+  `available` + `reserved` give the full liability split; `total_liability`
+  is the checked sum `available + reserved` (redundant total catches a
+  malformed encoding); `seq` is the account sequence number that also
+  controls payouts (8.6); `epoch` binds the leaf to one snapshot.
+  Construction fails if `available + reserved` overflows u64 or if
+  `epoch == 0` (epoch 0 has no leaves; empty tree only). A leaf with
+  `total_liability > 0` must have `seq > 0`. A leaf with
+  `total_liability == 0` is not published in the canonical set (the locked
+  "balance > 0" rule); the verifier checks absent wallets separately.
+  One leaf per wallet with `total_liability > 0`
+  (`available + reserved > 0`), **sorted by wallet bytes ascending**,
+  strictly ascending (no duplicate wallet). `count = leaf_count` and the sum
+  of `total_liability = total_liabilities`.
+  Legacy v2 leaves (`"pulsar-liability-v2"`) are never accepted by the
+  current exit instruction; exit is implemented only against v3 roots.
 - Node: `node = SHA-256("pulsar-node-v1" || left || right)`.
 - Odd node is promoted unchanged (never duplicated).
 - Empty tree root: `SHA-256("pulsar-empty-v1")`.
@@ -354,7 +402,7 @@ Base fields (as agreed):
 | Nonce | 16 bytes | Replay guard |
 | Epoch | u64 | Ledger epoch of posting |
 | Expiry | i64 (unix seconds) | Last valid submission time |
-| Signer signatures | three Ed25519 signatures, 64 bytes each | Threshold result authority (7.6) |
+| Signer signatures | two Ed25519 signatures, 64 bytes each, from two distinct keys in one active 3-key signer set | Threshold result authority (7.6); configured keys = 3, required threshold = 2 |
 
 Added fields required by this specification:
 
@@ -378,7 +426,8 @@ re-serialisation, invalidates the signatures.
 
 - Claim PDA: seeds `["claim", kind, id, payee]`. It is created on first
   acceptance; a second claim for the same tuple fails. `id` is `match_id`
-  for match payouts and a random withdrawal ID for withdrawals. A draw
+  for match payouts, the head epoch for exits, and a random withdrawal ID
+  for withdrawals. Withdrawal-ID global uniqueness is stated in 8.6. A draw
   therefore yields two payable claims (A's refund, B's refund) but never
   two for one payee.
 - Match settlement: for match payouts, a `match_settlement` PDA with seeds
@@ -525,6 +574,14 @@ and it does not mean *"the match was fair"*.
 Two signatures protect funds only if the two signers fail independently.
 The two signatures must come from two distinct authorized signers; one signer
 cannot count twice.
+
+Signature policy summary: the configured signer set has 3 keys; the required
+threshold is 2 distinct keys from one active set. Verification requires
+exactly two detached Ed25519 signatures over one message. Separate
+authorization paths are not threshold receipts: wallet instructions require
+the wallet signer; freeze/release use their named signers; pause and admin
+governance use 3 distinct configured admin signers; legal-hold lift uses two
+signers plus the legal reviewer or backup key.
 Required properties of the signer set:
 
 - **Separate keys and custody:** each of the three signer keys lives in its
@@ -596,17 +653,35 @@ legal basis:
 A freeze is the only power that can stop a user's own money. The program
 limits it, not a policy promise.
 
-**Mechanism.** A freeze is an on-chain instruction that writes on the
-account state PDA: `frozen_until_slot`, `reason_code`, `evidence_hash`,
-`frozen_by`, `applied_slot`, and for R1–R4 `dispute_id` and
-`last_freeze_end`, plus per-account counters `frozen_total` (R1–R4 time in
-the current 30-day window) and `r5_market`. For R5 it also holds
-`basis_doc_hash`, a fixed-size `r5_market_hash` covering the market/order
-identifier, and `order_end_slot` (0 = no stated end). While a freeze is active the program rejects only the affected account's
+**Mechanism.** A freeze is an on-chain instruction that writes a separate
+per-wallet Freeze record PDA `["freeze", wallet]` (owner: Program; created
+on the first freeze; never closed; canonical bump). The record holds the
+active or last hold: `freeze_kind` (0 none, 1 risk R1–R4, 2 legal R5),
+`reason_code`, `evidence_hash`, `frozen_by`, `applied_slot`,
+`applied_at_ts`, `frozen_until_ts`, `order_end_ts`, `basis_doc_hash`,
+`r5_market` (u16 market code; 0 for risk freezes), `dispute_id`,
+`last_freeze_end_ts`, `last_risk_freeze_by`, `risk_window_start_ts`,
+`risk_total_secs` and `risk_freeze_count`. All timestamps are Unix seconds
+(`_ts`, i64). Durations (`_secs`, u64) are separate values. Slots are used
+only for chain position (`applied_slot` and epoch `slot`).
+
+**AccountState creation.** Freeze never creates, modifies or writes the
+AccountState. `AccountState` is created only by `deposit`. A hold can
+therefore exist for a wallet with no AccountState and before its first
+deposit. The authoritative hold record is always the Freeze record PDA.
+The freeze-related fields in the AccountState v1 layout (4.4 of the Solana
+specification) are reserved and must be zero in v1; implementations must
+not read them for hold decisions. Evidence reuse is blocked by a separate
+per-wallet evidence PDA `["freeze_evidence", wallet, evidence_hash]`
+(owner: Program; created by `freeze`; never closed): the same evidence hash
+for the same wallet fails.
+
+While a freeze is active the program rejects only the affected account's
 actual outgoing payouts: normal withdrawal and emergency exit. Nothing else is
 blocked: other accounts, deposits, new match reservations, existing match
-settlement, internal credits, epoch anchoring and administrative recovery are
-unaffected. Settlement and internal accounting continue even if one
+settlement, epoch anchoring and administrative recovery are unaffected. There
+is no v1 credit transition; match-result balance changes occur through
+`settle_match`. Settlement and internal accounting continue even if one
 participant is frozen.
 
 **Allowed reasons.** The program accepts only these codes. Any other code
@@ -631,14 +706,17 @@ product choices.
 - **What it needs:** a reason code and a new `evidence_hash`, the SHA-256 of
   an evidence packet stored before the instruction. A missing or reused
   hash fails the instruction.
-- **Duration:** hard maximum 72 hours. The hold ends by itself when the slot
-  passes; no instruction is needed. A longer value fails.
-- **No circular renewal.** The program stores per account `last_freeze_end`
-  and `frozen_total`. A new R1–R4 freeze for the same account needs all of:
-  the previous freeze has expired; a new evidence hash; a `dispute_id` of
-  an open dispute (Section 9); two signer signatures, at least one from a
-  signer who did not sign the previous freeze; and
-  `frozen_total + new_duration ≤ 144 h`. When the cap is reached, the only
+- **Duration:** hard maximum 72 hours (259,200 seconds). The hold ends by
+  itself when `now_ts >= frozen_until_ts`; no instruction is needed. A
+  longer value fails.
+- **No circular renewal.** The program stores per wallet
+  `last_freeze_end_ts` and `risk_total_secs` (R1–R4 seconds in the current
+  30-day window) in the Freeze record. A new R1–R4 freeze for the same
+  wallet needs all of: the previous freeze has expired (`now_ts >=
+  last_freeze_end_ts`); a new evidence hash; a `dispute_id` of an open
+  dispute (Section 9); two signer signatures, at least one from a signer
+  who did not sign the previous freeze; and `risk_total_secs +
+  duration_secs ≤ 144 h` (518,400 seconds). When the cap is reached, the only
   paths are the independent adjudicator or an R5 legal hold. A free
   repetition of the same signal is not possible.
 - **Who lifts it:** any *other* signer, with one signature, or the signer
@@ -654,19 +732,23 @@ product choices.
 
 - **Who freezes:** any one signer, or the guardian, without delay.
 - **What it needs:** `evidence_hash` of the order or notice,
-  `basis_doc_hash`, a market code and `order_end_slot` (0 = no stated end).
+  `basis_doc_hash`, a market code and `order_end_ts` (Unix seconds; 0 = no
+  stated end).
 - **Release:** only after the legal basis is gone, by one of two routes:
-  1. the order's own end passes (`order_end_slot` non-zero and the slot
-     passes); the program releases automatically; or
+  1. the order's own end passes (`order_end_ts` non-zero and `now_ts >=
+     order_end_ts`); the program releases automatically; or
   2. a written lift document (court withdrawal, sanctions delisting, issuer
      unfreeze notice) is filed. Its hash goes on-chain. Lifting then needs
      two signer signatures, at least one from a signer who did not apply
-     the freeze, plus a signature from the `legal_reviewer` key that the
-     lift document is genuine. The `legal_reviewer` key is held outside the
-     signer set and is set or changed only by the 3-of-5 multisig using the
-     admin timelock. The Legal Reviewer is a distinct role. There is no
-     single-signer fallback when the Legal Reviewer is unavailable; the
-     backup/recovery mechanism is an unresolved item for Phase 4D-5D review.
+     the freeze, plus a signature from the configured `legal_reviewer` key
+     or its pre-authorized `legal_reviewer_backup` key that the lift
+     document is genuine. Both keys are held outside the signer set,
+     admin set and guardian, and are set or changed only by the 3-of-5
+     multisig using the admin timelock. The Legal Reviewer is a distinct
+     role. There is no single-signer fallback and no single-signer
+     bypass: the backup key needs the same two signers (one non-applicant)
+     plus the reviewer key. Selection, custody and availability of both
+     reviewer keys remain an explicit pre-Mainnet dependency (OPEN).
 - No single signer can shorten or lift an R5 hold. One signer or the
   guardian can apply it (above). The program enforces the signatures; the
   authenticity of the document is a legal review, recorded on-chain and open
@@ -679,14 +761,37 @@ normal withdrawal, and never a substitute for architecture. It is a last
 resort for one concrete, recorded signal. Freeze and release events are
 public on-chain; mass freezes are visible to everyone.
 
+### 8.4.1 Timestamp, duration and field-name mapping
+
+Canonical convention: timestamps are `i64` Unix seconds and normative names end
+in `_ts`; durations are `u64` seconds and normative names end in `_secs`;
+slots are `u64` chain positions. The current source keeps older identifiers
+for several AccountState fields; they are not renamed in v1.
+
+| Source identifier | Type / units | Target logical / normative name | Status |
+|---|---|---|---|
+| `AccountState.applied_at` | i64 Unix seconds | `applied_at_ts` (FreezeState) | Source identifier retained |
+| `AccountState.frozen_until` | i64 Unix seconds | `frozen_until_ts` (FreezeState) | Source identifier retained |
+| `AccountState.order_end` | i64 Unix seconds | `order_end_ts` (FreezeState) | Source identifier retained |
+| `AccountState.last_freeze_end` | i64 Unix seconds | `last_freeze_end_ts` (FreezeState) | Source identifier retained |
+| `AccountState.risk_window_start` | i64 Unix seconds | `risk_window_start_ts` (FreezeState) | Source identifier retained |
+| `risk_total_secs` | u64 seconds | same | Already uses `_secs` |
+| `exit_opened_at` | i64 Unix seconds | retained | Source identifier is canonical for this field |
+| `closed_at` | i64 Unix seconds | retained | Source identifier is canonical for this field |
+| `created_at` | i64 Unix seconds | retained | Source identifier is canonical for this field |
+| `issued_at`, `expiry` | i64 Unix seconds | retained | Receipt audit/expiry timestamps |
+
+A rename of any retained source identifier requires an approved layout, IDL
+and client change. The full mapping is in SOLANA-CONTRACT-SPEC 2.2.1.
+
 ### 8.5 Emergency stop and exit
 
 - **Pause:** new deposits and new match reservations stop on a real incident.
   Pause is authorized by the Guardian or at least 3 of 5 configured Admins.
   Unpause requires at least 3 of 5 configured Admins. Pause does not block
-  existing match settlement, normal withdrawals, standalone credits,
-  emergency exit, freeze/release, or administrative recovery. The exit path
-  stays open unless an active target freeze blocks it.
+  existing match settlement, normal withdrawals, emergency exit, epoch
+  anchoring, freeze/release, or administrative recovery. There is no v1 standalone credit transition. The
+  exit path stays open unless an active target freeze blocks it.
 - **Exit mode:** if epoch anchors stop (locked trigger: no anchor for 3,600
   seconds, equivalent to more than six missed 10-minute epochs) or the
   guardian or 3 of 5 Admins opens it, the program lets a user withdraw from
@@ -701,15 +806,30 @@ public on-chain; mass freezes are visible to everyone.
 
 ### 8.6 One spent state for normal withdrawal and exit
 
-Normal withdrawal, exit claim and credit share one on-chain record and one
-sequence number. On Solana each instruction locks the accounts it writes,
-so two transitions for one wallet run one after the other, never together.
-Each transition checks the stored state before it writes.
+Normal withdrawal and exit claim share one on-chain record and one sequence
+number. On Solana each instruction locks the accounts it writes, so two
+transitions for one wallet run one after the other, never together. Each
+transition checks the stored state before it writes. There is no v1 credit
+transition: `withdraw` only decreases an already-existing `AccountState`.
+
+**Version semantics.** Version fields are not interchangeable. `AccountState`
+uses layout version 2; `Config` uses layout version 2; `EpochHead`,
+`EpochRecord`, `Claim`, `MatchEscrow`, `FeeLiability` and legacy
+`MatchSettlement` use layout version 1; the target new `FreezeState`,
+`FreezeEvidence` and `Dispute` accounts use layout version 1. The receipt wire
+format uses `receipt_version = 1`, and the withdraw message format is carried
+by the `pulsar-withdraw-v1` prefix with no numeric field. `Config` also
+contains non-layout counters: `signer_set_version`,
+`previous_signer_set_version` and `governance_version`. E01 rejects only the
+account type's required layout version, not all of these values. See
+SOLANA-CONTRACT-SPEC 2.5 and 4.1.1.
 
 **State.**
 
-- Account PDA `["account", wallet]`: `{ seq: u64, available: u64, reserved: u64 }`,
-  plus the freeze fields of 8.4. The free balance used by withdrawals is
+- Account PDA `["account", wallet]`: `{ seq: u64, available: u64, reserved: u64 }`.
+  In v1 the freeze fields in the AccountState layout are reserved and must be
+  zero; the authoritative hold is the Freeze record PDA `["freeze", wallet]`
+  (8.4). The free balance used by withdrawals is
   `available`; `reserved` is stake locked in an open match. `seq` increases on
   every applied non-exit change to the wallet's ledger balance. An exit writes
   `seq = state.seq` (unchanged) and `available = 0`, preserving `reserved`
@@ -717,8 +837,10 @@ Each transition checks the stored state before it writes.
   unchanged. The ledger tracks the same `seq`; each leaf carries `(balance,
   seq)` (6.1).
 - Claim PDA `["claim", kind, id, payee]`: its existence means "used".
-  `kind` is `match_payout`, `withdrawal` or `exit`; `id` is `match_id`, the
-  withdrawal ID, or the leaf hash for an exit.
+  `kind` is `match_payout` (0), `withdrawal` (1) or `exit` (2); `id` is
+  `match_id`, the withdrawal ID, or the **head epoch number for an exit**
+  (`u64` little-endian). The exit Claim identifier is the epoch, not a leaf
+  hash: seeds `["claim", 2, epoch_u64_le, wallet]`.
 - Epoch PDA `["epoch", n]`: `{ liability_root, leaf_count, total_liabilities,
   event_log_head, slot }`, with `prev_root` chained to `n − 1` (6.2).
 - Exit mode flag, vault token account, vault total.
@@ -728,57 +850,107 @@ Each transition checks the stored state before it writes.
 | Transition | Preconditions | Effect |
 |---|---|---|
 | `deposit(w, d)` | `d > 0`, not paused | transfer USDC into the vault; `available += d` (exact amount); `seq += 1` exactly once; `reserved` unchanged; deposit event |
-| `credit(w, p_seq, p_bal, s, b)` | state = `(p_seq, p_bal)`; `s > p_seq`; `b ≥ p_bal` | state := `(s, b)` |
-| `withdraw(w, p_seq, p_bal, s, b, amount, receipt)` | state = `(p_seq, p_bal)`; receipt valid (7.1–7.3) with `kind` = `match_payout` or `withdrawal`; `amount > 0`; `s > p_seq`; `b = p_bal − amount`; claim unused; account not frozen | claim marked used; `amount` paid to `w`; state := `(s, b)` |
-| `exit(w, E, leaf, proof)` | `E` is the latest epoch record; leaf valid for `E.liability_root`; exit mode active; account not frozen; claim unused; `payout > 0` per the rule below | claim marked used; `payout` paid to `w`; state := `(seq', 0, state.reserved)` (reserved preserved) |
+| `withdraw(w, p_seq, p_bal, s, b, amount, receipt)` | account must already exist; state = `(p_seq, p_bal)`; receipt valid (7.1–7.3) with `kind` = `withdrawal` (production rejects `kind = 0` with E24); `credit_flag == 0`; `amount > 0`; `s > p_seq`; `b = p_bal − amount`; claim unused; no active FreezeState hold; `available` covers `amount` | claim marked used; `amount` paid to `w`; state := `(s, b)`; `withdraw` never creates an account and never increases `available` or `reserved` |
+| `exit(w, E, leaf, proof)` | `E` is the latest epoch record; leaf valid for `E.liability_root`; exit mode active; account exists (else E46); account not frozen; claim unused; `payout > 0` per the rule below | claim marked used; `payout` paid to `w`; state := `(state.seq, 0, state.reserved)` (reserved preserved) |
 | `reserve_match(match, s)` | not paused, exit mode false, both players sign, `s` in {1, 2, 5, 10} USDC, both `available >= s`; no freeze check | each `available -= s`, `reserved += s`, `seq += 1`; create `MatchEscrow` |
 | `settle_match(match)` | `MatchEscrow` open, receipt identity matches, both states match, `reserved >= stake` for both; no pause, exit-mode or freeze check; on-chain economics enforced | both `reserved -= stake`, winner/draw credits `available`, `seq += 1` each; `MatchEscrow` terminal; `FeeLiability` += computed fee |
-| `freeze` / `release` | 8.4 | writes or clears the freeze fields; freezes only outgoing payouts |
+| `freeze` / `release` | 8.4 | writes or clears the Freeze record PDA `["freeze", wallet]`; freezes only outgoing payouts; never creates `AccountState` |
+
+**Withdraw signed message (authoritative byte layout, Option B).** The v1
+message keeps the `pulsar-withdraw-v1` layout and the `credit_flag` byte.
+Every integer is little-endian. The only accepted flag value is 0; value 1
+(or any non-zero value) is rejected deterministically with E24 before any
+credit-prefix field is parsed. The four legacy credit-prefix `u64` fields
+are not part of the v1 message.
+
+| Offset | Field | Width (bytes) | Rule |
+|---|---|---|---|
+| 0 | prefix | 18 | ASCII `"pulsar-withdraw-v1"` |
+| 18 | `program_id` | 32 | Current program ID raw bytes |
+| 50 | `domain` | 32 | `config.domain` raw bytes |
+| 82 | `wallet` | 32 | Wallet public key raw bytes; equals AccountState PDA seed and receipt payee |
+| 114 | `receipt_len` | 2 | u16 LE; byte length of `receipt_body` |
+| 116 | `receipt_body` | `receipt_len` | Canonical receipt v1; 310 bytes for a withdrawal receipt |
+| `116 + receipt_len` | `credit_flag` | 1 | u8; MUST equal 0; non-zero rejected with E24 |
+| `117 + receipt_len` | `prev_seq` | 8 | u64 LE |
+| `125 + receipt_len` | `prev_balance` | 8 | u64 LE |
+| `133 + receipt_len` | `new_seq` | 8 | u64 LE |
+| `141 + receipt_len` | `new_balance` | 8 | u64 LE |
+
+Total length is `149 + receipt_len` bytes (459 bytes for a withdrawal
+receipt). No trailing bytes are allowed. The same table appears in
+`docs/SOLANA-CONTRACT-SPEC.md` Section 7.6.
+
+**Withdrawal ID uniqueness (N12 — OPEN pre-Mainnet dependency).** The
+existing withdrawal Claim PDA is `["claim", 1, withdrawal_id, wallet]`.
+Because the payee is a seed, the PDA does not provide global uniqueness of a
+withdrawal ID independent of payee: the same ID with a different payee
+derives a different Claim PDA. The signed withdrawal message binds `wallet`
+to the payee and the wallet must sign, so a cross-payee replay needs two
+distinct valid signed receipts with the same ID. Current evidence does not
+establish a safe on-chain migration that would not break historical claims.
+The residual assumption is therefore retained: the ledger must issue at most
+one receipt per withdrawal ID, independently of payee. Required controls are
+ledger uniqueness enforcement, independent reconciliation, duplicate-ID
+monitoring and dispute handling. A future domain-separated global registry
+PDA (for example `["withdraw_id", withdrawal_id]`) would change claim seeds
+and needs versioning and migration analysis. This design remains OPEN
+before implementation and before Mainnet.
 
 **Normal path.** A payout is a state transition signed by the two-of-three threshold
-signers. `credit` raises the balance with no transfer. `withdraw` pays
-`amount = prev_balance − balance` to the wallet and writes the new state;
-`amount` can be any value up to the whole `prev_balance`. A receipt (7.1)
-is attached to every payout and its claim PDA is consumed.
+signers. `withdraw` pays `amount = prev_balance − balance` to the wallet and writes
+the new state; `amount` can be any value up to the whole `prev_balance`. A receipt
+(7.1) is attached to every payout and its claim PDA is consumed. `withdraw` never
+increases `available` or `reserved`; match-result credits occur only through
+`settle_match`.
 
-**Withdrawal above the on-chain balance.** Winnings are credited in the
-ledger before they are applied on-chain. When a user withdraws a balance
-that is larger than the stored on-chain balance, one transaction carries
-`credit` (for the unapplied winnings) then `withdraw`. The transaction is
-atomic: either the balance is raised and paid in full, or nothing happens.
-The user signs once; the service can pay the Solana fee so the user needs
-no SOL.
+**Withdrawal above the on-chain balance.** This path is removed in v1. `settle_match`
+credits `AccountState.available` directly, so a withdrawal needs no separate
+credit prefix. `withdraw` never raises a balance; it only decreases an
+already-existing `AccountState`. A withdrawal that exceeds the stored
+`available` balance fails. (Historical credit+withdraw atomic transaction is
+not a v1 transition.)
 
 **Authorized root.** The exit path accepts only the root of the **latest**
 epoch record on-chain. Earlier roots are rejected. So a wallet has exactly
 one usable exit leaf at any time, and no old leaf can revive a spent
 balance.
 
-**Exit payout rule (Option C — Fresh Branch removed).** Let
-`L = (seq_leaf, balance_leaf, reserved_leaf)` be the leaf from the latest
-epoch record and `S = (state.seq, state.balance, state.reserved)` the stored
-state. `AccountState` is mandatory for Emergency Exit in v1; an absent
-account is treated as `S = (0, 0, 0)` and cannot exit (see below).
+**Claim check (U3, U17).** Before any payout computation, derive the Claim PDA
+`["claim", 2, epoch, wallet]` using the head epoch. If it already exists,
+return E30 (`ClaimAlreadyUsed`) deterministically. Only after confirming it
+is unused may payout computation continue. Claim creation and the USDC
+payout are atomic: if the payout fails, no Claim PDA remains consumed.
+A wallet has at most one successful Emergency Exit claim per epoch; two
+different liability leaves for the same wallet in the same epoch resolve to
+the same Claim PDA.
 
-- If `seq_leaf > state.seq`: reject (`LeafStateMismatch` / E40). No payout,
+**Exit payout rule (Option C — Fresh Branch removed).** Let
+`L = (leaf_seq, leaf_available, leaf_reserved)` be the leaf from the latest
+epoch record and `S = (state.seq, state.available, state.reserved)` the stored
+state, where `state.available` is the `AccountState.available` field (SETTLEMENT-SPEC
+shorthand `state.balance` denotes the same value). `AccountState` is mandatory for
+Emergency Exit in v1. An absent account is rejected with E46; no synthetic
+`S = (0, 0, 0)` state is loaded for exit (see Absent accounts below).
+
+- If `leaf_seq > state.seq`: reject (`LeafStateMismatch` / E40). No payout,
   no state write, no transfer. The Fresh Branch is removed: an anchor never
 captures a seq greater than the on-chain state for an existing account, so
-  this case is reachable only for absent accounts or a malformed root.
-- If `seq_leaf = state.seq`: require `balance_leaf = state.balance` AND
-  `reserved_leaf = state.reserved` (else E40); payout = `balance_leaf`;
+  this case is reachable only for a malformed root.
+- If `leaf_seq = state.seq`: require `leaf_available = state.available` AND
+  `leaf_reserved = state.reserved` (else E40); payout = `leaf_available`;
   new state = `(state.seq, 0, state.reserved)`. Reserved is preserved from
   `state.reserved` and is never overwritten by the leaf.
-- If `seq_leaf < state.seq`: payout = `state.balance`; new state =
+- If `leaf_seq < state.seq`: payout = `state.available`; new state =
   `(state.seq, 0, state.reserved)`. Leaf amounts are ignored for payout;
   reserved is preserved from `state.reserved`.
 - Reject when payout = 0 (E41).
 
-**Absent accounts.** An account with no on-chain `AccountState` has
-`S = (0, 0, 0)`. A leaf with `seq_leaf = 0` and `balance_leaf > 0` fails
-the equal branch (balance mismatch, E40); a leaf with `seq_leaf > 0` is
-rejected (no Fresh Branch, E40). So an absent account never exits. This is
-correct: an absent account has no on-chain liability in v1 (no close or
-migration path).
+**Absent accounts.** Emergency Exit requires an existing `AccountState` in v1.
+An account with no on-chain `AccountState` is rejected with E46
+(`AccountNotFound`); there is no exit path for absent accounts (no close or
+migration path in v1). The `S = (0, 0, 0)` fallback applies only to
+`deposit`, not to exit or `withdraw` (credit is not a v1 transition).
 
 **Reserved.** `state.reserved` is always preserved on exit; it is never
 overwritten by `leaf_reserved`. The leaf's reserved is a commitment check
@@ -786,10 +958,27 @@ overwritten by `leaf_reserved`. The leaf's reserved is a commitment check
 `leaf_reserved >= state.reserved` is removed (it lived only in the removed
 Fresh Branch).
 
+**Reserved funds during Emergency Exit (D17/B10 — OPEN, Mainnet blocker).**
+Exit preserves `state.reserved`. A Match that is still open cannot be
+settled if the settlement service is unavailable. The allowed resolution
+principles are fixed:
+
+1. A valid signed Match receipt permits canonical `settle_match`.
+2. Cancellation requires independently verifiable proof that no valid
+   settlement can exist under the defined protocol.
+3. An unsupported backend assertion is insufficient.
+4. Without valid settlement or cancellation proof, funds remain reserved.
+5. No path may create a second payout or violate conservation.
+
+Permissionless settlement with a valid receipt is preferred. A separately
+proven cancellation path is not established by current evidence; it remains
+OPEN and blocks Mainnet. A timeout or service outage alone never
+auto-refunds reserved funds. This OPEN item does not block implementation of
+Exit for `available` funds.
+
 Why the remaining branches are safe: the leaf can be older than the state
-only because a transition happened after the anchor. That transition either
-paid the user (a withdrawal already sent) or raised the balance (a credit
-not yet anchored). `state.balance` is what the program itself already holds
+only because a transition happened after the anchor. That transition either paid the user (a withdrawal already sent) or raised the balance (a deposit or
+settlement not yet anchored). `state.available` is what the program itself already holds
 as owed to this wallet. So a stale leaf never lowers the payout, and there
 is no branch that can top the state up from a leaf. The earlier rule
 "withdraw the full balance while anchors are stale" is removed. `seq` does
@@ -806,29 +995,164 @@ total paid must be the same in each case.
 
 | # | Order | Outcome |
 |---|---|---|
-| O1 | `withdraw` then `exit`, anchor older than the withdrawal | State `(s+1, b−W)`; leaf `(s, b)` is older; exit pays `state.balance = b−W`. Total paid = `b`. |
+| O1 | `withdraw` then `exit`, anchor older than the withdrawal | State `(s+1, b−W)`; leaf `(s, b)` is older; exit pays `state.available = b−W`. Total paid = `b`. |
 | O2 | `withdraw` then `exit`, anchor newer than the withdrawal | Leaf is `(s+1, b−W)` = state; exit pays `b−W`. Total paid = `b`. |
-| O3 | `exit` then `withdraw` | Exit writes `(s', 0)`; a withdrawal receipt built on the old balance fails `prev_*`. A later credit can be withdrawn only from the new state. |
+| O3 | `exit` then `withdraw` | Exit writes `(s', 0)`; a withdrawal receipt built on the old balance fails `prev_*`. No balance increase occurs in v1, so a paid-out balance cannot be revived by a later transition. |
 | O4 | `exit` then `exit` | First pays and sets balance 0. Second pays 0 and fails; the claim PDA is also used. |
 | O5 | `withdraw` then `withdraw` on the same prev state | Second fails `prev_*`. Built on the new state, the amounts add up to at most the balance. |
-| O6 | `credit` + `withdraw` in one transaction | Atomic: both preconditions check against the intermediate state; all or nothing. |
+| O6 | (historical) `credit` + `withdraw` in one transaction | Removed in v1: no credit prefix. `withdraw` alone decreases an existing balance; a failed check changes nothing. |
 | O7 | `deposit` beside any payout | Deposit transfers USDC into the vault, raises the depositor's `available` by the exact amount and increments `seq` once. A payout built on an older state pays nothing for it; a payout built after it uses the raised balance. No double pay. |
 | O8 | `freeze` beside `withdraw` | Serialized on the same PDA. If freeze lands first, payout fails. If payout lands first, the freeze covers the remaining balance. |
 | O9 | Anchor beside a state change | The anchor records `(seq, balance)` and moves no money. An anchor never captures a seq greater than the on-chain state for an existing account. If the state change lands after the anchor, the state is newer and the stale branch applies. If the state change lands before the anchor, the anchor captures it and the equal branch applies. |
 | O10 | Old anchor leaf after many transitions | Rejected: only the latest epoch root is accepted; the `seq` rule would still hold for it. |
 
 **Invariant to prove (AC-22).** Let `Paid(w)` be total USDC sent to `w` by
-the program and `C(w)` the highest amount ever committed to `w` by an
-applied credit or by the latest anchored leaf. Then
-`Paid(w) + state.balance(w) = C(w)` after every transition, and no
-transition decreases `Paid(w) + state.balance(w)`. A state-machine fuzzer
-must try every interleaving of O1–O10 and random instruction orders before
-mainnet.
+the program. Let `C(w)` be the net committed liability for `w`: deposits plus
+net match results (a win credits the net win `pool − fee − stake`; a loss
+debits the stake; a draw nets to zero), i.e. the total amount the ledger has
+committed to `w` that is not platform fee. `C(w)` is the current committed liability, not a maximum historical balance: it rises on deposit and on a net
+win, falls on a net loss, and is unchanged by `reserve_match` (which only
+moves funds between `available` and `reserved`), by `withdraw` and by `exit`
+(which move funds from held liability to `Paid(w)`). `credit` is not a v1 transition and does not appear in this invariant.
+`C(w)` is computed from the append-only ledger event history (on-chain deposit
+events and canonical `settle_match` match-result events); `T(w) = state.available(w)
++ state.reserved(w)` is the on-chain held liability. These equations are target
+v1 proof obligations, not claims already proven on-chain; they require
+adversarial state-machine testing as stated below. Then
 
-**Exit fee.** An exit claim is a Solana transaction and needs a small SOL
-fee. The service normally pays it. If the service is gone, the user pays
-it, or a published relayer does. The app tells users to keep a small SOL
-balance if they want a serverless exit.
+`Paid(w) + state.available(w) + state.reserved(w) = C(w)`
+
+after every transition, where `T(w) = state.available(w) + state.reserved(w)`
+is the held liability. Equivalently, `Paid(w) + T(w) = C(w)`. Global equations (must hold after every transition):
+1. `VaultBalance = sum_w T(w) + FeeLiability` (I2). The vault holds only held liabilities and the accrued platform fee; paid funds have left the vault. `FeeLiability` is never decreased in v1 (no fee sweep).
+2. `VaultBalance + sum_w Paid(w) = sum_w C(w) + FeeLiability`, the aggregate of the per-wallet invariant.
+
+External-flow terms (state them explicitly; do not claim conservation without them):
+- `deposit(w, d)` is an external inflow: `VaultBalance` and `C(w)` both rise by `d`.
+- `withdraw` and `exit` are external outflows: `VaultBalance` falls and `sum_w Paid(w)` rises by the same amount; `sum_w C(w)` is unchanged.
+- `settle_match` is internal: winner `C` rises by the net win, loser `C` falls by the stake, `FeeLiability` rises by the fee; net zero. Vault unchanged.
+- `reserve_match` is internal: moves funds between `available` and `reserved`; no change to `T`, `C`, vault or fee.
+- `credit` is not a v1 transition and is excluded from these equations. Any future credit mechanism requires a separately approved funding model, authorization, replay protection, and accounting proof before it can be added (open item 11 / Solana 14.2.12).
+- `freeze` / `release` move no money.
+
+Across internal transitions `sum_w C(w) + FeeLiability` is conserved; across external flows it changes by the external amount, and both global equations stay balanced by construction. A net
+loss in `settle_match` may decrease `C(w)` for the loser by the lost stake;
+no payout transition decreases `Paid(w) + T(w)` for `w`, and no transition
+increases `Paid(w)` without a matching decrease in held liability. A
+state-machine fuzzer must try every interleaving of O1–O10 and random
+instruction orders before mainnet.
+
+**Scope of the accounting proof (R13).** The per-wallet invariant
+`Paid(w) + state.available(w) + state.reserved(w) = C(w)` and the global
+equations above are proven for the **target v1 transition model** only:
+`deposit`, `reserve_match`, `settle_match`, `withdraw`, `exit`, and
+`freeze`/`release`. They do **not** cover the source's legacy paths: the
+credit prefix inside `withdraw` (`credit_flag == 1`) and legacy
+`withdraw(kind = 0)` match payouts. Both are disabled/removed from
+production v1 (`credit_flag == 1` rejected with E24; kind 0 rejected with
+E24; Option B selected; Solana 14.2.13). Historical regression coverage is
+isolated from production execution. Neither legacy path is part of the v1
+accounting proof; if a historical path were ever re-enabled, it would need
+its own proof and a new policy decision. The future credit funding source
+(open item 11) is undefined and is not part of v1. `C(w)` is the current
+committed liability, not a maximum historical balance.
+
+**Exit fee and submission (D16 — sponsored permissionless Exit).** Exit
+never requires the user to hold SOL. A service relayer may sponsor the SOL
+fee. Any third party may submit a valid permissionless Exit and pay its own
+SOL fee. The destination is fixed to the wallet's canonical USDC associated
+token account, so a relayer has no discretionary authority over funds and
+cannot redirect a payout. Replay protection is the exit Claim PDA; abuse is
+bounded by exit-mode gating, leaf and epoch checks, and relayer rate/SOL
+budgets. Exact relayer protocol, budget and availability parameters are
+implementation details that need tests; they are not a reason to delay the
+core Exit design. No single relayer is required: if one is unavailable, any
+payer can submit the same Exit transaction.
+
+### 8.7 Legacy `withdraw(kind=0)` — decided (R12 correction)
+
+**Status: DECIDED. Disabled/removed from production v1.** `settle_match`
+is the only canonical match settlement path. Historical records are
+preserved.
+
+The existing Rust source accepts `withdraw` receipt kinds 0 and 1. Kind 0 is a
+legacy match-payout path; kind 1 is a normal wallet withdrawal. The source
+compiles kind 0 into production code (it is not gated by a feature flag or
+runtime check). Canonical `settle_match` already exists and is the sole
+canonical match-settlement instruction.
+
+Current source behavior (kind 0):
+
+- It uses the `match_settlement` PDA (seeds `["match_settlement", match_id]`)
+  as the settlement record, binding players, stake, result, fee, ruleset hash,
+  transcript hash and payout list.
+- It uses a per-payee Claim PDA (`["claim", 0, match_id, payee]`) for replay
+  protection.
+- It uses `paid_bitmap` to track which beneficiaries have been paid (win: one
+  bit; draw: two bits) and sets `status = 1` when all required payouts are done.
+- It enforces the Section 5.1 economics per receipt (per-receipt bound
+  `<= MAX_MATCH_PAYOUT`), threshold signatures, expiry, payee binding, and
+  claim dedupe.
+- It does not transfer USDC until the token CPI step; a failure rolls back
+  claim, state and settlement-record writes.
+
+Canonical `settle_match` behavior:
+
+- It is a single instruction that settles the whole match atomically for both
+  players.
+- It credits both `AccountState` accounts directly (`available` and `reserved`)
+  and increments `seq` for both.
+- It uses the `MatchEscrow` PDA as the replay guard (terminal `status = 0 -> 1`);
+  no second `settle_match` succeeds.
+- It accrues the fee into the `FeeLiability` PDA; no USDC leaves the vault.
+- It creates no Claim PDA and no `match_settlement` PDA.
+- It does not check transcript replay or result correctness; result
+  correctness remains a signer and public-verifier attestation.
+
+Normal `withdraw(kind=1)` behavior:
+
+- It pays a balance withdrawal to the wallet's own USDC associated token
+  account.
+- It requires the wallet to sign the transaction.
+- It requires an already-existing `AccountState`; it never creates one.
+- It decreases `available` by the withdrawal amount; `reserved` is unchanged.
+- It uses a Claim PDA (`["claim", 1, withdrawal_id, wallet]`).
+- No maximum amount beyond the available balance.
+
+Overlap and replay/duplicate-payment considerations:
+
+- Historical source only (kind 0 is rejected in production v1): both kind 0
+  and `settle_match` could settle the same `match_id` in principle;
+  the on-chain replay guards differ (Claim/`match_settlement`/`paid_bitmap`
+  versus `MatchEscrow` terminal status). A mix can lead to double payment or
+  conflicting records if both paths are reachable.
+- Kind 0 leaves rent-locked `match_settlement` PDAs per match; `settle_match`
+  leaves rent-locked `MatchEscrow` PDAs per match.
+
+Migration implications:
+
+- If kind 0 is removed, historical `match_settlement` records remain as
+  immutable evidence but are no longer written.
+- Tests and clients that use the kind 0 path must migrate to `settle_match`.
+- Fee accounting moves from per-receipt payouts to `FeeLiability` accrual.
+
+Security and accounting trade-offs:
+
+- Keeping kind 0 gives a second, older settlement path with weaker replay
+  guards (per-payee Claim plus bitmap) and per-payout USDC transfers out of
+  the vault, increasing attack surface and conservation risk.
+- Removing kind 0 reduces the code paths that can move USDC and aligns all
+  match payouts with the canonical, atomic, no-transfer settlement path.
+- Removing it requires updating tests, clients and any off-chain ledger logic
+  that assumed kind 0 payouts.
+
+**Production rule.** Production builds reject `withdraw(kind=0)` with E24
+(`RECEIPT_KIND`) before any claim, state write, `match_settlement` load or
+USDC transfer. The source currently compiles kind 0 into all builds;
+gate or remove it from production builds as implementation work (B2).
+Historical records are preserved. Historical regression coverage for kind 0
+must be isolated from production execution (test-only or non-production
+builds) and must not imply that kind 0 is a supported production path.
 
 ## 9. Dispute and result protection (condition 3)
 
@@ -899,12 +1223,12 @@ balance if they want a serverless exit.
 | A17 | Multi-accounting / collusion | Out of settlement scope; rate limits | Not solved here |
 | A18 | Compromised player wallet | Withdrawal to bound wallet, address-change cooldown, alerts | User-side |
 | A19 | Disconnected or stalled player | Rules fix forfeit policy; settlement handles a no-result match | Rules gap tracked separately |
-| A20 | Same balance paid by normal withdrawal and by exit claim | One account state, `seq` and claim set shared by both paths (8.6); exit uses only the latest root; a stale leaf pays `state.balance` and sets balance 0 | None inside the program |
+| A20 | Same balance paid by normal withdrawal and by exit claim | One account state, `seq` and claim set shared by both paths (8.6); exit uses only the latest root; a stale leaf pays `state.available` and sets balance 0 | None inside the program |
 | A21 | Server invents a timeout to take a round | A timeout needs non-inclusion proofs in both logs' checkpoints for the deadline window; any earlier `ack` defeats it (7.5) | Both logs would have to collude or lie in a public checkpoint |
 | A22 | Signer signs without checking | Each signer runs its own verifier; no override; a refusal is logged and alerts the other signers | Two signers must fail together (7.6) |
 | A23 | Freeze abused to block a user | Only R1–R5 with an evidence hash; R1–R4 max 72 h, auto-expire; re-freeze needs new evidence, an open dispute, two signers and a 144 h cap; R5 needs a legal basis; public on-chain | Up to 144 h delay on repeated wrong R1–R4 signals; R5 lasts as long as the order |
 | A24 | Move sent but not acknowledged by any log | Client retries both logs; one valid `ack` is enough; the signed move stays on the user's device as dispute evidence | If both logs refuse to acknowledge, the move is not recorded; dispute needed |
-| A25 | One signer lifts a legal hold | R5 lifts only at the order's end slot or with two signers (one non-applicant) plus the distinct legal reviewer key; reviewer changes use the admin timelock | Compromised legal reviewer key plus two signers |
+| A25 | One signer lifts a legal hold | R5 lifts only at the order's end time or with two signers (one non-applicant) plus the distinct legal reviewer key (primary or pre-authorized backup); reviewer changes use the admin timelock | Compromised legal reviewer key plus two signers |
 
 Failure conditions that must stop new matches or new deposits:
 reconciliation mismatch (I1–I5), solvency gap, anchor lag over the exit
@@ -949,13 +1273,13 @@ Each criterion is testable and must have evidence before mainnet.
 - **AC-13 Targeted freeze.** A freeze needs an R1–R5 code and an evidence
   hash, blocks only the affected account's outgoing payouts (normal
   withdrawal and emergency exit), does not block deposit, new match
-  reservation, existing settlement, internal credit, epoch anchoring or admin
-  recovery, notifies the user, expires by itself for R1–R4 or follows the
-  legal basis for R5, and has an appeal path.
+  reservation, existing settlement, epoch anchoring or admin recovery,
+  notifies the user, expires by itself for R1–R4 or follows the
+  legal basis for R5, and has an appeal path. There is no v1 credit transition.
 - **AC-14 Pause and exit.** Pause stops new deposits and new match
   reservations (Guardian or 3 of 5 Admins) but not existing settlement,
-  normal withdrawals, standalone credits, freeze/release, administrative
-  recovery or emergency exit. Emergency exit is not blocked by Pause but is
+  normal withdrawals, epoch anchoring, freeze/release, administrative
+  recovery or emergency exit. There is no v1 standalone credit transition. Emergency exit is not blocked by Pause but is
   blocked by an active target Freeze. Exit mode pays a valid inclusion proof
   with no server; exit mode cannot double-pay an amount already paid (shared
   state, 8.6).
@@ -980,8 +1304,10 @@ Each criterion is testable and must have evidence before mainnet.
 - **AC-22 Single spent state and orderings.** A state-machine test covers
   O1–O10 and random instruction orders: a normal withdrawal and an exit
   claim never both pay the same funds; the invariant
-  `Paid(w) + state.balance(w) = C(w)` holds; a stale leaf never pays less
-  than `state.balance` or more than `C(w)`; a withdrawal after an exit
+  `Paid(w) + state.available(w) + state.reserved(w) = C(w)` holds, with `C(w)`
+  the net committed liability for `w` (deposits plus net match results); a
+  stale leaf never pays less than `state.available` or more than `C(w)`; a
+  withdrawal after an exit
   claim starts from balance 0; a replayed receipt fails.
 - **AC-23 Signer independence.** The two signers of a receipt are shown to
   have separate keys, separate KMS/HSM administration domains and separate
@@ -1000,10 +1326,26 @@ Each criterion is testable and must have evidence before mainnet.
 - **AC-26 Legal hold.** An R5 hold cannot be lifted or shortened by one
   signer; it releases only at the order's end slot or with the lift-document
   rule (two signers, one non-applicant, legal reviewer key). The Legal
-  Reviewer is a distinct role, changes use the admin timelock, market/order
-  identifiers and legal evidence use fixed-size cryptographic hashes, and
-  there is no single-signer fallback for reviewer unavailability. R5 time is
-  excluded from the 144-hour R1–R4 cap.
+  Reviewer is a distinct role with a pre-authorized backup key that requires
+  the same authorization (two signers, one non-applicant, plus the reviewer
+  key); changes use the admin timelock; `r5_market` is a `u16` market code
+  and `order_end_ts` is Unix seconds; `basis_doc_hash` is a fixed-size
+  32-byte hash; there is no single-signer fallback. Selection, custody and
+  availability of the reviewer keys remain an explicit pre-Mainnet
+  dependency. R5 time is excluded from the 144-hour R1–R4 cap.
+- **AC-27 Withdraw wire layout.** Tests decode the complete signed message by
+  the byte table in 8.6: `pulsar-withdraw-v1`, `credit_flag == 0` accepted,
+  `credit_flag == 1` (or any non-zero value) rejected with E24, no
+  credit-prefix fields parsed, total length `149 + receipt_len`, no trailing
+  bytes.
+- **AC-28 Freeze record and units.** A hold can be created for a wallet with
+  no `AccountState`; `freeze` never creates `AccountState`; evidence hashes
+  are single-use per wallet; all time fields are Unix seconds and all
+  durations are seconds; R1–R4 bounds and R5 order-end/lift rules hold.
+- **AC-29 Withdrawal ID uniqueness.** The residual ledger rule (at most one
+  receipt per withdrawal ID across payees) is tested, including duplicate-ID
+  and cross-payee attempts; the OPEN status of an on-chain global registry is
+  recorded.
 
 ## 13. Open items and the legal gate
 
@@ -1030,12 +1372,40 @@ Open design items:
 7. Disputed-match policy while a match is unresolved.
 8. Timeout fallback move and disconnect forfeit: the ruleset hash (7.5)
    needs these locked values from the gameplay specification.
-9. Serverless exit fee: user-paid SOL or a published relayer.
-10. Legal reviewer key: holder, backup, and how a lift document is checked
-    (8.4). Changes use the admin timelock. Market/order identifiers and
-    legal evidence references use fixed-size cryptographic hashes. There is
-    no single-signer fallback for reviewer unavailability; the backup/recovery
-    mechanism is unresolved and is recorded for Phase 4D-5D review.
+9. Exit SOL fee and submission (D16 resolved as sponsored permissionless
+   Exit): service relayer sponsorship, third-party submission, relayer
+   rate/SOL budgets and availability parameters are implementation details
+   that need tests (8.6). No user is required to hold SOL to recover USDC.
+10. Legal reviewer keys: the pre-authorized backup key has the same required
+    authorization as the primary key (two signers, one non-applicant, plus
+    the reviewer key). The holder, organizational separation, custody and
+    availability of both keys remain an explicit pre-Mainnet dependency
+    (OPEN). Changes use the admin timelock. R5 uses `r5_market: u16` and
+    `order_end_ts` Unix seconds; `basis_doc_hash` is 32 bytes. No
+    single-signer fallback exists.
+
+11. Credit funding source (future mechanism only): the v1 withdrawal protocol
+    has no credit transition and `withdraw` never increases a balance. Any
+    future credit mechanism requires a separately approved funding model,
+    authorization, replay protection, and accounting proof before it can be
+    added. Define the economic event that authorizes a credit, whether it
+    introduces new external funds, allocates previously funded but unassigned
+    funds, or transfers liability from another bucket, and the rule preventing
+    duplication of an amount already credited by `settle_match` or by a prior
+    credit. Whether a future credit mechanism changes `VaultBalance` or
+    `FeeLiability` is part of the unresolved funding model; its effect on
+    `C(w)` is conditional until this is settled (Solana 14.2.12).
+
+12. Withdrawal ID global uniqueness (N12): the current Claim PDA is
+    payee-bound and does not enforce global uniqueness independent of payee;
+    the residual off-chain ledger rule and controls are stated in 8.6. An
+    on-chain global registry needs a versioned seed/migration design and
+    remains OPEN before implementation and Mainnet.
+13. Reserved funds for an unresolved Match during Emergency Exit (D17/B10):
+    OPEN Mainnet blocker. Resolve by permissionless `settle_match` with a
+    valid receipt, or a separately proven cancellation path. No automatic
+    refund; no second payout. This does not block Exit for `available`
+    funds.
 
 Closed in this revision: transcript completeness and action-log
 acknowledgements (7.5), the formal state model, exit rule and ordering
