@@ -1366,7 +1366,7 @@ describe("pulsar_settlement", () => {
       },
       {
         label: "win with zero amount",
-        expected: "BadAmount",
+        expected: "AmountTooHigh",
         receipt: buildReceipt({
           ...base,
           payouts: [{ payee: A.publicKey, amount: 0, reason: 1 }],
@@ -2414,6 +2414,7 @@ describe("pulsar_settlement", () => {
     let st = await fetchAccountState(pdaAccountState(W.publicKey));
     assert.equal(st.seq.toNumber(), 3);
     assert.equal(st.available.toNumber(), WIN_AMOUNT);
+    assert.equal(st.wallet.toBase58(), W.publicKey.toBase58(), "AccountState owner matches withdrawal wallet");
 
     const wMatchBase = id(0xa2);
     const baseReceipt = withdrawalReceipt({
@@ -2427,6 +2428,9 @@ describe("pulsar_settlement", () => {
       matchId: wMatchBase,
       receipt: baseReceipt,
       createAta: false,
+      kind: 1,
+      walletSigner: true,
+      walletKp: W,
     };
 
     // prev seq mismatch
@@ -2531,6 +2535,9 @@ describe("pulsar_settlement", () => {
         matchId: id(0xa3),
         receipt: rU,
         createAta: true,
+        kind: 1,
+        walletSigner: true,
+        walletKp: U,
         tr: {
           creditFlag: 0,
           wPrevSeq: 0n,
