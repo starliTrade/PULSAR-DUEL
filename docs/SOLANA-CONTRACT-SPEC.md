@@ -721,6 +721,10 @@ for that wallet.
 | `reason_code` | u8 | |
 | `applied_at_ts` | i64 | Unix seconds |
 
+An evidence PDA that is a system-owned account with no data is an
+uninitialized prefunded PDA and is initialized. Any existing account at the
+evidence PDA fails E48.
+
 ### 4.6.1 Freeze state
 
 Authoritative hold record per wallet. Seeds `["freeze", wallet]`; owner
@@ -757,6 +761,13 @@ evidence PDA (4.6); a reused hash fails E48. Re-creation of the FreezeState
 PDA fails; later holds update the existing record. R5 replaces an active
 R1–R4 hold. R1–R4 is rejected while an R5 hold is active. R5 time never
 enters `risk_total_secs`.
+
+A FreezeState PDA that is a system-owned account with no data is an
+uninitialized prefunded PDA and is initialized by the first successful
+freeze. A FreezeState account owned by another program fails E02. Malformed
+program-owned FreezeState data fails with the native Anchor deserialization
+error. A wrong stored version fails E01, a wrong wallet field fails E67, and a
+non-canonical stored bump fails E03.
 
 ### 4.7 Dispute marker
 
@@ -1648,6 +1659,12 @@ Common checks:
   - exactly two signers from one active set, and at least one is not
     `last_risk_freeze_by`;
   - the dispute's wallet is this wallet.
+
+  The previous-applicant clause is literal: with two distinct signers from
+  one active set, at least one key always differs from any single
+  `last_risk_freeze_by` value. The clause therefore adds no restriction
+  beyond distinctness. It is kept as written so the approved rule is not
+  strengthened or weakened.
 - Normalize the window: if `risk_window_start_ts == 0` or
   `now_ts >= risk_window_start_ts + RISK_WINDOW_SECS` (2,592,000 seconds),
   set window start to `now_ts` and total to 0.
@@ -1689,8 +1706,34 @@ R5 time is excluded from the 30-day window and the 144-hour cap.
 
 Emits `FreezeEvent`.
 
-Errors: E47, E48, E49, E50, E51, E52, E53, E54, E55, E04, E05, E08, E60,
-E61, E22, E66.
+Errors: E01, E02, E03, E47, E48, E49, E50, E51, E52, E53, E54, E55, E04,
+E05, E08, E60, E61, E22, E66.
+
+**Freeze renewal error precedence**
+
+For R1–R4 renewal, validation occurs in this order. Where multiple
+invalid conditions overlap, the first applicable condition in this order
+determines the returned error:
+
+A. Common instruction and account validation.
+B. Common reason, evidence, and duration validation.
+C. R-specific parameter validation.
+D. Renewal:
+   1. Validate the previous freeze state and expiry (`RiskRenewalBlocked`, E51).
+   2. Validate dispute account identity and wallet binding. A missing account,
+      wrong owner, invalid discriminator, wrong PDA or bump, wrong wallet or
+      dispute-ID binding, or a status outside {1, 2} returns `DisputeInvalid`
+      (E60). An unsupported dispute layout version returns `BadVersion` (E01).
+   3. Validate that the dispute is OPEN (`DisputeNotOpen`, E61).
+   4. Validate renewal signer-set policy (`RiskRenewalBlocked`, E51).
+   5. Validate the renewal applicant rule (`RiskRenewalBlocked`, E51).
+   6. Validate rolling-window and cumulative risk limits (`RiskCapExceeded`, E52).
+   7. Perform checked state calculations and writes (`MathOverflow`, E22).
+
+E51 is renewal-policy specific. It must not replace E60 for a structurally
+invalid dispute account, and it must not replace E61 for a structurally valid
+dispute that is not OPEN. E01 `BadVersion` is used for an unsupported dispute
+layout version in both `freeze` renewal and `close_dispute`.
 
 ### 7.10 Release instructions
 
@@ -1757,7 +1800,7 @@ rent sysvar. Data: `dispute_id [32]`.
 - Creates `status = open`, `opened_at = now_ts`, `closed_at = 0`.
 - No program fee. No freeze. Emits `DisputeOpened`.
 
-Errors: E60, E22, E66.
+Errors: E03, E60, E22, E66.
 
 **`close_dispute`**
 
@@ -1767,7 +1810,7 @@ Accounts: wallet signer, dispute PDA mutable. No data.
 - Sets `status = closed`, `closed_at = now_ts`. Cannot reopen the same ID.
 - Emits `DisputeClosed`.
 
-Errors: E60, E61, E04.
+Errors: E01, E60, E61, E04.
 
 ### 7.12 Pause, unpause and admin
 
@@ -1990,7 +2033,7 @@ The program maps the names below in order to custom error values starting at
 | E02 | INVALID_OWNER | Account owner is not the program or the expected token/system owner |
 | E03 | INVALID_PDA | Passed account does not match its seeds or stored bump |
 | E04 | UNAUTHORIZED | Required signer is absent, not a signer, or not in the required role |
-| E05 | SIGNER_THRESHOLD | Fewer than two valid signers, duplicate signer keys, mixed active sets, or signers from an expired set |
+| E05 | SIGNER_THRESHOLD | Fewer than the required valid signers, duplicate signer keys, mixed active sets, or signers from an expired set. For `freeze` renewal, signer-policy failures use E51 as defined below |
 | E06 | ADMIN_THRESHOLD | Fewer than three distinct current admin signers |
 | E07 | ROLE_CONFLICT | Duplicate/zero key, or a key appears in two roles |
 | E08 | INVALID_PARAMETER | Zero or out-of-range parameter not covered by a more specific error |
@@ -2036,7 +2079,7 @@ The program maps the names below in order to custom error values starting at
 | E48 | EVIDENCE_INVALID | Evidence hash is zero, or its PDA already exists |
 | E49 | FREEZE_ACTIVE | R1–R4 freeze while a risk hold is active, or active hold blocks a new risk hold |
 | E50 | FREEZE_DURATION_INVALID | R1–R4 duration is zero or over 72 hours |
-| E51 | RISK_RENEWAL_BLOCKED | Prior risk freeze exists but the dispute is missing/closed/not this wallet, or renewal signer rule fails |
+| E51 | RISK_RENEWAL_BLOCKED | Renewal-specific policy failure: the previous risk freeze has not expired; the renewal applicant rule fails; the renewal signer-set policy fails; or another explicitly defined renewal policy restriction. E51 must not replace E60 or E61 for a structurally invalid or closed dispute |
 | E52 | RISK_CAP_EXCEEDED | `risk_total_secs + duration_secs > 144 hours` |
 | E53 | LEGAL_HOLD_ACTIVE | R1–R4 freeze attempted while an R5 hold is active |
 | E54 | R5_ORDER_INVALID | Market zero, basis document zero, or `order_end_ts` in the past |
@@ -2045,8 +2088,8 @@ The program maps the names below in order to custom error values starting at
 | E57 | R5_LIFT_DOC_INVALID | Lift document zero/equal to basis document, or legal reviewer is not the configured primary or backup key |
 | E58 | NO_MATCHING_HOLD | Release instruction has no hold of the expected kind, or the hold state does not meet that release rule |
 | E59 | RELEASE_REASON_REQUIRED | The freezing signer releases an active hold without a non-zero reason hash |
-| E60 | DISPUTE_INVALID | Dispute ID zero, dispute PDA already exists, or wallet mismatch |
-| E61 | DISPUTE_NOT_OPEN | Close or renewal uses a closed dispute |
+| E60 | DISPUTE_INVALID | Dispute ID zero; dispute PDA already exists; wallet mismatch; missing dispute account; invalid dispute account identity; wrong owner; invalid discriminator; invalid status value; dispute PDA or wallet binding mismatch; or any structurally invalid dispute account. An unsupported dispute layout version uses E01 |
+| E61 | DISPUTE_NOT_OPEN | Close, or renewal, uses a structurally valid dispute belonging to the correct wallet that is not OPEN when an OPEN dispute is required |
 | E62 | ADMIN_TIMELOCK | `execute_admin` before `pending_admin_eta_ts` |
 | E63 | ADMIN_ACTION_MISMATCH | No pending action, hash mismatch, or action data mismatch |
 | E64 | ADMIN_ACTION_PENDING | `schedule_admin` while another action is pending |

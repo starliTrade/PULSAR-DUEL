@@ -3957,10 +3957,24 @@ describe("pulsar_settlement", () => {
     // only A signs
     for (const k of ix.keys) if (k.pubkey.equals(A.publicKey)) k.isSigner = true;
     const tx = await compileV0([ix], [A]);
-    const res = await conn.simulateTransaction(tx, { sigVerify: true });
-    const val = res.value;
-    const logs = (val.logs ?? []).join("\n");
-    assert.isNotNull(val.err, `expected failure. logs:\n${logs}`);
+    // B is marked as a required signer in the message but does not sign, so
+    // the node rejects the transaction during signature verification before
+    // simulation. Accept either an RPC verification error or a simulation
+    // error that reports the missing signature.
+    let rejection = "";
+    try {
+      const res = await conn.simulateTransaction(tx, { sigVerify: true });
+      const val = res.value;
+      const logs = (val.logs ?? []).join("\n");
+      rejection = `${JSON.stringify(val.err)}\n${logs}`;
+    } catch (e: any) {
+      rejection = String(e?.message ?? e);
+    }
+    assert.match(
+      rejection,
+      /signature verification failure/i,
+      `missing player B signer must be rejected, got: ${rejection}`
+    );
   });
 
   it("Reserve: insufficient available balance rejected", async () => {

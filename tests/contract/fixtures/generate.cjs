@@ -111,6 +111,178 @@ msBuf.writeUInt8(0, o); o += 1; // status
 if (o !== 221) throw new Error(`MatchSettlement size ${o}`);
 writeJson(path.join(__dirname, "bad_version_settlement.json"), msPda, msBuf, PROGRAM_ID);
 
+// ---------- Unit 4 fixtures: FreezeState / Dispute ----------
+const SYSTEM_PROGRAM_ID = new PublicKey("11111111111111111111111111111111");
+const WRONG_OWNER_ID = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
+const FREEZE_DISCRIMINATOR = sha256Discriminator("FreezeState");
+const DISPUTE_DISCRIMINATOR = sha256Discriminator("Dispute");
+
+function freezePda(wallet) {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("freeze"), wallet.toBuffer()],
+    PROGRAM_ID
+  );
+}
+function disputePda(wallet, id) {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from("dispute"), wallet.toBuffer(), id],
+    PROGRAM_ID
+  );
+}
+
+function freezeStateData(wallet, bump, opts = {}) {
+  const buf = Buffer.alloc(266);
+  (opts.discriminator ?? FREEZE_DISCRIMINATOR).copy(buf, 0);
+  buf.writeUInt8(opts.version ?? 1, 8);
+  buf.writeUInt8(opts.bump ?? bump, 9);
+  (opts.storedWallet ?? wallet.publicKey).toBuffer().copy(buf, 10);
+  buf.writeUInt8(1, 42); // freeze_kind = risk
+  buf.writeUInt8(1, 43); // reason_code
+  i64(buf, 116, 1); // applied_at_ts
+  i64(buf, 124, 1); // frozen_until_ts (expired)
+  i64(buf, 206, opts.lastFreezeEnd ?? 1); // last_freeze_end_ts
+  i64(buf, 246, opts.riskWindowStart ?? 0); // risk_window_start_ts
+  u64(buf, 254, opts.riskTotal ?? 0); // risk_total_secs
+  buf.writeUInt32LE(opts.riskCount ?? 1, 262); // risk_freeze_count
+  return buf;
+}
+
+function disputeData(wallet, id, bump, opts = {}) {
+  const buf = Buffer.alloc(91);
+  (opts.discriminator ?? DISPUTE_DISCRIMINATOR).copy(buf, 0);
+  buf.writeUInt8(opts.version ?? 1, 8);
+  buf.writeUInt8(opts.bump ?? bump, 9);
+  (opts.storedWallet ?? wallet.publicKey).toBuffer().copy(buf, 10);
+  (opts.storedId ?? id).copy(buf, 42);
+  buf.writeUInt8(opts.status ?? 1, 74);
+  i64(buf, 75, 1); // opened_at
+  i64(buf, 83, 0); // closed_at
+  return buf;
+}
+
+function fsWallet(seed) {
+  return Keypair.fromSeed(Buffer.alloc(32, seed));
+}
+
+// FreezeState corruption fixtures. Each wallet has one fixture account at its
+// freeze PDA, so freeze() loads it and fails at the targeted check.
+function writeFreezeFixture(file, seed, opts, mutate) {
+  const wallet = fsWallet(seed);
+  const [pda, bump] = freezePda(wallet.publicKey);
+  let data = freezeStateData(wallet, bump, opts);
+  let owner = PROGRAM_ID;
+  if (mutate) ({ data, owner } = mutate(data, pda, bump, wallet));
+  writeJson(path.join(__dirname, file), pda, data, owner);
+  return { wallet: wallet.publicKey, pda };
+}
+
+writeFreezeFixture("unit4_fs_wrong_version.json", 0x60, { version: 9 });
+const fsWrongBump = fsWallet(0x61);
+{
+  const [pda, bump] = freezePda(fsWrongBump.publicKey);
+  writeJson(
+    path.join(__dirname, "unit4_fs_wrong_bump.json"),
+    pda,
+    freezeStateData(fsWrongBump, bump, { bump: (bump + 1) & 0xff }),
+    PROGRAM_ID
+  );
+}
+writeFreezeFixture("unit4_fs_wrong_wallet.json", 0x62, {
+  storedWallet: fsWallet(0x70).publicKey,
+});
+writeFreezeFixture("unit4_fs_wrong_owner.json", 0x63, {}, (data) => ({
+  data,
+  owner: WRONG_OWNER_ID,
+}));
+writeFreezeFixture("unit4_fs_malformed_disc.json", 0x64, {
+  discriminator: Buffer.alloc(8, 0xaa),
+});
+writeFreezeFixture("unit4_fs_truncated.json", 0x65, {}, (_data, _pda, _bump, wallet) => {
+  const [pda] = freezePda(wallet.publicKey);
+  return {
+    data: Buffer.concat([FREEZE_DISCRIMINATOR, Buffer.alloc(10)]),
+    owner: PROGRAM_ID,
+    pda,
+  };
+});
+writeFreezeFixture("unit4_fs_empty_program.json", 0x66, {}, () => ({
+  data: Buffer.alloc(0),
+  owner: PROGRAM_ID,
+}));
+
+// Shared valid FreezeState for the dispute-fixture wallet, plus corrupt or
+// valid-but-mismatched Dispute fixtures under distinct dispute IDs.
+const disputeWallet = fsWallet(0x67);
+{
+  const [pda, bump] = freezePda(disputeWallet.publicKey);
+  writeJson(
+    path.join(__dirname, "unit4_fs_for_disputes.json"),
+    pda,
+    freezeStateData(disputeWallet, bump),
+    PROGRAM_ID
+  );
+}
+
+function writeDisputeFixture(file, idByte, opts, mutate) {
+  const id = Buffer.alloc(32, idByte);
+  const [pda, bump] = disputePda(disputeWallet.publicKey, id);
+  let data = disputeData(disputeWallet, id, bump, opts);
+  let owner = PROGRAM_ID;
+  if (mutate) ({ data, owner } = mutate(data, pda, bump, id));
+  writeJson(path.join(__dirname, file), pda, data, owner);
+}
+
+writeDisputeFixture("unit4_dispute_wrong_version.json", 0x81, { version: 9 });
+const disputeWrongBumpId = Buffer.alloc(32, 0x82);
+{
+  const [pda, bump] = disputePda(disputeWallet.publicKey, disputeWrongBumpId);
+  writeJson(
+    path.join(__dirname, "unit4_dispute_wrong_bump.json"),
+    pda,
+    disputeData(disputeWallet, disputeWrongBumpId, bump, { bump: (bump + 1) & 0xff }),
+    PROGRAM_ID
+  );
+}
+writeDisputeFixture("unit4_dispute_wrong_wallet.json", 0x83, {
+  storedWallet: fsWallet(0x71).publicKey,
+});
+writeDisputeFixture("unit4_dispute_invalid_status.json", 0x84, { status: 3 });
+writeDisputeFixture("unit4_dispute_wrong_owner.json", 0x85, {}, (data) => ({
+  data,
+  owner: WRONG_OWNER_ID,
+}));
+writeDisputeFixture("unit4_dispute_malformed_disc.json", 0x86, {
+  discriminator: Buffer.alloc(8, 0xbb),
+});
+writeDisputeFixture("unit4_dispute_pda_mismatch.json", 0x87, {
+  storedId: Buffer.alloc(32, 0x88),
+});
+writeDisputeFixture("unit4_dispute_bad_status_high.json", 0x89, { status: 4 });
+
+// Risk-window / cap fixtures. risk_window_start_ts is far in the future so the
+// window is not normalized; the stored risk_total_secs is then used directly.
+const FAR_FUTURE = 4102444800;
+writeFreezeFixture("unit4_fs_cap_boundary.json", 0x68, {
+  riskCount: 7,
+  riskTotal: "518399",
+  riskWindowStart: FAR_FUTURE,
+});
+writeFreezeFixture("unit4_fs_cap_over.json", 0x69, {
+  riskCount: 7,
+  riskTotal: "518400",
+  riskWindowStart: FAR_FUTURE,
+});
+writeFreezeFixture("unit4_fs_old_window.json", 0x6a, {
+  riskCount: 7,
+  riskTotal: "518400",
+  riskWindowStart: 1,
+});
+writeFreezeFixture("unit4_fs_total_overflow.json", 0x6b, {
+  riskCount: 7,
+  riskTotal: "18446744073709551615",
+  riskWindowStart: FAR_FUTURE,
+});
+
 console.log("generated fixtures");
 console.log("active wallet:", activeWallet.publicKey.toBase58());
 console.log("expired wallet:", expiredWallet.publicKey.toBase58());

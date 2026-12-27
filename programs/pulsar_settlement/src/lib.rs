@@ -17,6 +17,9 @@ pub const EMPTY_ROOT: [u8; 32] = [
     0xc2, 0x88, 0x76, 0x41, 0x1d, 0xb8, 0x50, 0x39, 0x6b, 0x58, 0x1f, 0x44, 0x4f, 0xf6, 0xe6, 0x1b,
 ];
 pub const MAX_LEAVES: u64 = 1 << 24;
+pub const RISK_MAX_HOLD_SECS: u64 = 259_200;
+pub const RISK_WINDOW_SECS: u64 = 2_592_000;
+pub const RISK_MAX_TOTAL_SECS: u64 = 518_400;
 
 #[cfg(test)]
 mod config_size_tests {
@@ -1937,6 +1940,594 @@ pub mod pulsar_settlement {
         )?;
         Ok(())
     }
+
+    pub fn open_dispute(
+        ctx: Context<OpenDispute>,
+        dispute_id: [u8; 32],
+    ) -> Result<()> {
+        let now_ts = Clock::get()?.unix_timestamp;
+        let now_slot = Clock::get()?.slot;
+        let wallet = ctx.accounts.wallet.key();
+
+        require!(dispute_id != [0u8; 32], ErrorCode::DisputeInvalid);
+
+        let (expected_pda, bump) = dispute_pda(wallet, dispute_id);
+        require_keys_eq!(
+            expected_pda,
+            ctx.accounts.dispute.key(),
+            ErrorCode::InvalidPda
+        );
+
+        let target_info = ctx.accounts.dispute.to_account_info();
+        require!(
+            *target_info.owner == anchor_lang::solana_program::system_program::ID,
+            ErrorCode::DisputeInvalid
+        );
+        require!(target_info.data_is_empty(), ErrorCode::DisputeInvalid);
+
+        let rent = Rent::get()?;
+        let required = rent.minimum_balance(8 + Dispute::SIZE);
+        let dispute_bytes = dispute_id;
+        let bump_arr = [bump];
+        let seeds: &[&[u8]] = &[b"dispute", wallet.as_ref(), dispute_bytes.as_slice(), &bump_arr];
+        let signer = &[seeds];
+
+        if target_info.lamports() == 0 {
+            let ix = system_instruction::create_account(
+                &ctx.accounts.payer.key(),
+                &ctx.accounts.dispute.key(),
+                required,
+                (8 + Dispute::SIZE) as u64,
+                &crate::ID,
+            );
+            anchor_lang::solana_program::program::invoke_signed(
+                &ix,
+                &[
+                    ctx.accounts.payer.to_account_info(),
+                    target_info.clone(),
+                    ctx.accounts.system_program.to_account_info(),
+                ],
+                signer,
+            )?;
+        } else {
+            let topup = required.saturating_sub(target_info.lamports());
+            if topup > 0 {
+                let ix = system_instruction::transfer(
+                    &ctx.accounts.payer.key(),
+                    &ctx.accounts.dispute.key(),
+                    topup,
+                );
+                anchor_lang::solana_program::program::invoke(
+                    &ix,
+                    &[
+                        ctx.accounts.payer.to_account_info(),
+                        target_info.clone(),
+                        ctx.accounts.system_program.to_account_info(),
+                    ],
+                )?;
+            }
+            let ix = system_instruction::allocate(
+                &ctx.accounts.dispute.key(),
+                (8 + Dispute::SIZE) as u64,
+            );
+            anchor_lang::solana_program::program::invoke_signed(
+                &ix,
+                &[
+                    target_info.clone(),
+                    ctx.accounts.system_program.to_account_info(),
+                ],
+                signer,
+            )?;
+            let ix = system_instruction::assign(&ctx.accounts.dispute.key(), &crate::ID);
+            anchor_lang::solana_program::program::invoke_signed(
+                &ix,
+                &[
+                    target_info.clone(),
+                    ctx.accounts.system_program.to_account_info(),
+                ],
+                signer,
+            )?;
+        }
+
+        let dispute = Dispute::new_open(wallet, dispute_id, bump, now_ts);
+        write_account(&ctx.accounts.dispute, Dispute::DISCRIMINATOR, &dispute)?;
+
+        emit!(DisputeOpened {
+            wallet,
+            dispute_id,
+            slot: now_slot,
+            ts: now_ts,
+        });
+
+        Ok(())
+    }
+
+    pub fn close_dispute(ctx: Context<CloseDispute>) -> Result<()> {
+        let now_ts = Clock::get()?.unix_timestamp;
+        let now_slot = Clock::get()?.slot;
+        let wallet = ctx.accounts.wallet.key();
+
+        let dispute_info = ctx.accounts.dispute.to_account_info();
+        require!(*dispute_info.owner == crate::ID, ErrorCode::DisputeInvalid);
+        require!(!dispute_info.data_is_empty(), ErrorCode::DisputeInvalid);
+
+        let mut dispute: Dispute = Dispute::try_deserialize(&mut &dispute_info.data.borrow()[..])
+            .map_err(|_| ErrorCode::DisputeInvalid)?;
+        require!(dispute.version == 1, ErrorCode::BadVersion);
+        require_keys_eq!(dispute.wallet, wallet, ErrorCode::DisputeInvalid);
+
+        let (expected_pda, canonical_bump) = dispute_pda(dispute.wallet, dispute.dispute_id);
+        require_keys_eq!(expected_pda, ctx.accounts.dispute.key(), ErrorCode::DisputeInvalid);
+        require!(dispute.bump == canonical_bump, ErrorCode::DisputeInvalid);
+        require!(dispute.status == 1 || dispute.status == 2, ErrorCode::DisputeInvalid);
+        require!(dispute.status == 1, ErrorCode::DisputeNotOpen);
+
+        dispute.status = 2;
+        dispute.closed_at = now_ts;
+        write_account(&ctx.accounts.dispute, Dispute::DISCRIMINATOR, &dispute)?;
+
+        emit!(DisputeClosed {
+            wallet,
+            dispute_id: dispute.dispute_id,
+            slot: now_slot,
+            ts: now_ts,
+        });
+
+        Ok(())
+    }
+
+    pub fn freeze(
+        ctx: Context<Freeze>,
+        reason_code: u8,
+        evidence_hash: [u8; 32],
+        duration_secs: u64,
+        dispute_id: [u8; 32],
+        r5_market: u16,
+        basis_doc_hash: [u8; 32],
+        order_end_ts: i64,
+    ) -> Result<()> {
+        let now_ts = Clock::get()?.unix_timestamp;
+        let now_slot = Clock::get()?.slot;
+
+        let config = &ctx.accounts.config;
+        let (expected_config_pda, _) =
+            Pubkey::find_program_address(&[b"config"], ctx.program_id);
+        require_keys_eq!(
+            expected_config_pda,
+            ctx.accounts.config.key(),
+            ErrorCode::InvalidPda
+        );
+        require!(config.version == 2, ErrorCode::BadVersion);
+        require!(config.guardian != Pubkey::default(), ErrorCode::BadGuardian);
+        for a in config.admin_keys.iter() {
+            require!(*a != Pubkey::default(), ErrorCode::BadAdmins);
+        }
+
+        // common checks
+        require!(reason_code >= 1 && reason_code <= 5, ErrorCode::FreezeCodeInvalid);
+        require!(evidence_hash != [0u8; 32], ErrorCode::EvidenceInvalid);
+
+        let wallet = ctx.accounts.wallet.key();
+
+        let (expected_state_pda, state_bump) = freeze_pda(wallet);
+        require_keys_eq!(expected_state_pda, ctx.accounts.freeze_state.key(), ErrorCode::InvalidPda);
+
+        let (expected_evidence_pda, evidence_bump) = freeze_evidence_pda(wallet, evidence_hash);
+        require_keys_eq!(expected_evidence_pda, ctx.accounts.freeze_evidence.key(), ErrorCode::InvalidPda);
+
+        // Evidence PDA must be unused (E48). A system-owned, empty account is
+        // an uninitialized prefunded PDA and is allowed.
+        let evidence_info = ctx.accounts.freeze_evidence.to_account_info();
+        require!(
+            *evidence_info.owner == anchor_lang::solana_program::system_program::ID,
+            ErrorCode::EvidenceInvalid
+        );
+        require!(evidence_info.data_is_empty(), ErrorCode::EvidenceInvalid);
+
+        // Load or initialize freeze state. Only a system-owned, empty account
+        // is an uninitialized prefunded PDA. A program account must deserialize
+        // as FreezeState; malformed data keeps the native Anchor
+        // deserialization error. A wrong owner returns E02.
+        let freeze_info = ctx.accounts.freeze_state.to_account_info();
+        let freeze_owner = *freeze_info.owner;
+        let state_was_empty =
+            freeze_owner == anchor_lang::solana_program::system_program::ID
+                && freeze_info.data_is_empty();
+        let mut state: FreezeState = if state_was_empty {
+            // defer on-chain creation until all validations pass
+            FreezeState::new(wallet, state_bump)
+        } else {
+            require_keys_eq!(freeze_owner, crate::ID, ErrorCode::InvalidOwner);
+            let mut st: FreezeState =
+                FreezeState::try_deserialize(&mut &freeze_info.data.borrow()[..])?;
+            require!(st.version == 1, ErrorCode::BadVersion);
+            require_keys_eq!(st.wallet, wallet, ErrorCode::WalletMismatch);
+            require!(st.bump == state_bump, ErrorCode::InvalidPda);
+            st
+        };
+
+        // collect applicants from remaining accounts
+        let mut applicants: Vec<Pubkey> = Vec::new();
+        for acc in ctx.remaining_accounts.iter() {
+            if !acc.is_signer {
+                continue;
+            }
+            let pk = acc.key();
+            if applicants.contains(&pk) {
+                continue;
+            }
+            let is_current_signer = config.signers.contains(&pk);
+            let is_previous_signer = config.previous_valid_until_ts > 0
+                && now_ts < config.previous_valid_until_ts
+                && config.previous_signers.contains(&pk);
+            if is_current_signer || is_previous_signer || pk == config.guardian {
+                applicants.push(pk);
+            }
+        }
+
+        let risk_active = state.freeze_kind == 1 && now_ts < state.frozen_until_ts;
+        let r5_active = state.freeze_kind == 2
+            && (state.order_end_ts == 0 || now_ts < state.order_end_ts);
+
+        let is_r5 = reason_code == 5;
+
+        if !is_r5 {
+            // R1-R4
+            require!(reason_code >= 1 && reason_code <= 4, ErrorCode::FreezeCodeInvalid);
+            require!(duration_secs >= 1 && duration_secs <= RISK_MAX_HOLD_SECS, ErrorCode::FreezeDurationInvalid);
+            require!(r5_market == 0, ErrorCode::R5OrderInvalid);
+            require!(basis_doc_hash == [0u8; 32], ErrorCode::R5OrderInvalid);
+            require!(order_end_ts == 0, ErrorCode::R5OrderInvalid);
+            require!(!r5_active, ErrorCode::LegalHoldActive);
+
+            let risk_applicants: Vec<Pubkey> = applicants
+                .iter()
+                .filter(|pk| {
+                    config.signers.contains(pk)
+                        || (config.previous_valid_until_ts > 0
+                            && now_ts < config.previous_valid_until_ts
+                            && config.previous_signers.contains(pk))
+                })
+                .cloned()
+                .collect();
+
+            let first = state.risk_freeze_count == 0;
+            if first {
+                require!(!risk_active, ErrorCode::FreezeActive);
+                require!(risk_applicants.len() == 1, ErrorCode::BadSigners);
+                require!(dispute_id == [0u8; 32], ErrorCode::DisputeInvalid);
+            } else {
+                // 1. previous freeze state and expiry (E51)
+                require!(now_ts >= state.last_freeze_end_ts, ErrorCode::RiskRenewalBlocked);
+                // An active risk hold cannot coexist with an expired
+                // last_freeze_end_ts for state written by this program. Keep
+                // E49 for that inconsistent-state case only.
+                require!(!risk_active, ErrorCode::FreezeActive);
+                // 2. dispute structural identity and wallet binding (E60)
+                require!(dispute_id != [0u8; 32], ErrorCode::DisputeInvalid);
+                let dispute_acc = ctx.accounts.dispute.as_ref().ok_or(ErrorCode::DisputeInvalid)?;
+                let dispute_info = dispute_acc.to_account_info();
+                require_keys_eq!(*dispute_info.owner, crate::ID, ErrorCode::DisputeInvalid);
+                require!(!dispute_info.data_is_empty(), ErrorCode::DisputeInvalid);
+                let dispute: Dispute = Dispute::try_deserialize(&mut &dispute_info.data.borrow()[..])
+                    .map_err(|_| ErrorCode::DisputeInvalid)?;
+                // Unsupported dispute layout version is E01 (INVALID_VERSION).
+                require!(dispute.version == 1, ErrorCode::BadVersion);
+                require_keys_eq!(dispute.wallet, wallet, ErrorCode::DisputeInvalid);
+                let (exp_pda, canon_bump) = dispute_pda(dispute.wallet, dispute.dispute_id);
+                require_keys_eq!(exp_pda, dispute_acc.key(), ErrorCode::DisputeInvalid);
+                require!(dispute.bump == canon_bump, ErrorCode::DisputeInvalid);
+                require!(dispute.dispute_id == dispute_id, ErrorCode::DisputeInvalid);
+                // A status outside {open, closed} is structurally invalid (E60).
+                require!(dispute.status == 1 || dispute.status == 2, ErrorCode::DisputeInvalid);
+                // 3. dispute OPEN status (E61)
+                require!(dispute.status == 1, ErrorCode::DisputeNotOpen);
+                // 4. renewal signer-set policy (E51)
+                require!(risk_applicants.len() == 2, ErrorCode::RiskRenewalBlocked);
+                require!(risk_applicants[0] != risk_applicants[1], ErrorCode::RiskRenewalBlocked);
+                // both signers must belong to one valid active signer set;
+                // mixed current/previous sets are rejected.
+                let all_current = risk_applicants
+                    .iter()
+                    .all(|pk| config.signers.contains(pk));
+                let previous_active = config.previous_valid_until_ts > 0
+                    && now_ts < config.previous_valid_until_ts;
+                let all_previous = previous_active
+                    && risk_applicants
+                        .iter()
+                        .all(|pk| config.previous_signers.contains(pk));
+                require!(all_current || all_previous, ErrorCode::RiskRenewalBlocked);
+                // 5. previous-applicant rule (E51), preserved literally from
+                // the spec: at least one signer differs from the last risk
+                // applicant. With two distinct signers at least one always
+                // differs from a single key, so this check adds no restriction
+                // beyond distinctness. It is kept as documented.
+                require!(
+                    risk_applicants[0] != state.last_risk_freeze_by
+                        || risk_applicants[1] != state.last_risk_freeze_by,
+                    ErrorCode::RiskRenewalBlocked
+                );
+            }
+
+            // normalize window
+            if state.risk_window_start_ts == 0
+                || now_ts >= state.risk_window_start_ts.checked_add(RISK_WINDOW_SECS as i64).ok_or(ErrorCode::MathOverflow)?
+            {
+                state.risk_window_start_ts = now_ts;
+                state.risk_total_secs = 0;
+            }
+            let new_total = state
+                .risk_total_secs
+                .checked_add(duration_secs)
+                .ok_or(ErrorCode::MathOverflow)?;
+            require!(new_total <= RISK_MAX_TOTAL_SECS, ErrorCode::RiskCapExceeded);
+
+            // update
+            state.risk_total_secs = new_total;
+            state.risk_freeze_count = state.risk_freeze_count.checked_add(1).ok_or(ErrorCode::MathOverflow)?;
+            state.last_risk_freeze_by = risk_applicants[0];
+            state.last_freeze_end_ts = now_ts.checked_add(duration_secs as i64).ok_or(ErrorCode::MathOverflow)?;
+            state.freeze_kind = 1;
+            state.reason_code = reason_code;
+            state.evidence_hash = evidence_hash;
+            state.frozen_by = risk_applicants[0];
+            state.applied_slot = now_slot;
+            state.applied_at_ts = now_ts;
+            state.frozen_until_ts = now_ts.checked_add(duration_secs as i64).ok_or(ErrorCode::MathOverflow)?;
+            state.dispute_id = dispute_id;
+            state.order_end_ts = 0;
+            state.basis_doc_hash = [0u8; 32];
+            state.r5_market = 0;
+        } else {
+            // R5
+            require!(duration_secs == 0, ErrorCode::FreezeDurationInvalid);
+            require!(dispute_id == [0u8; 32], ErrorCode::DisputeInvalid);
+            require!(r5_market != 0, ErrorCode::R5OrderInvalid);
+            require!(basis_doc_hash != [0u8; 32], ErrorCode::R5OrderInvalid);
+            require!(order_end_ts == 0 || order_end_ts > now_ts, ErrorCode::R5OrderInvalid);
+
+            // applicant: active signer or guardian
+            let r5_applicants: Vec<Pubkey> = applicants.clone();
+            require!(r5_applicants.len() == 1, ErrorCode::BadSigners);
+
+            // cannot shorten active R5
+            if r5_active {
+                if state.order_end_ts == 0 {
+                    require!(order_end_ts == 0, ErrorCode::R5CannotShorten);
+                } else {
+                    require!(order_end_ts == 0 || order_end_ts >= state.order_end_ts, ErrorCode::R5CannotShorten);
+                }
+            }
+
+            // if risk hold active, end early
+            if risk_active {
+                // normalize window
+                if state.risk_window_start_ts == 0
+                    || now_ts >= state.risk_window_start_ts.checked_add(RISK_WINDOW_SECS as i64).ok_or(ErrorCode::MathOverflow)?
+                {
+                    state.risk_window_start_ts = now_ts;
+                    state.risk_total_secs = 0;
+                }
+                if now_ts < state.frozen_until_ts {
+                    let remaining = state.frozen_until_ts - now_ts;
+                    if remaining > 0 {
+                        let remaining_u64 = remaining as u64;
+                        let deduct = remaining_u64.min(state.risk_total_secs);
+                        state.risk_total_secs -= deduct;
+                    }
+                }
+                state.last_freeze_end_ts = now_ts;
+            }
+
+            state.freeze_kind = 2;
+            state.reason_code = 5;
+            state.evidence_hash = evidence_hash;
+            state.frozen_by = r5_applicants[0];
+            state.applied_slot = now_slot;
+            state.applied_at_ts = now_ts;
+            state.frozen_until_ts = 0;
+            state.order_end_ts = order_end_ts;
+            state.basis_doc_hash = basis_doc_hash;
+            state.r5_market = r5_market;
+            state.dispute_id = [0u8; 32];
+        }
+
+        // create evidence account
+        let required_ev = Rent::get()?.minimum_balance(8 + FreezeEvidence::SIZE);
+        let bump_arr_ev = [evidence_bump];
+        let seeds_ev: &[&[u8]] = &[b"freeze_evidence", wallet.as_ref(), evidence_hash.as_slice(), &bump_arr_ev];
+        let signer_ev = &[seeds_ev];
+        if evidence_info.lamports() == 0 {
+            let ix = system_instruction::create_account(
+                &ctx.accounts.payer.key(),
+                &ctx.accounts.freeze_evidence.key(),
+                required_ev,
+                (8 + FreezeEvidence::SIZE) as u64,
+                &crate::ID,
+            );
+            anchor_lang::solana_program::program::invoke_signed(
+                &ix,
+                &[
+                    ctx.accounts.payer.to_account_info(),
+                    evidence_info.clone(),
+                    ctx.accounts.system_program.to_account_info(),
+                ],
+                signer_ev,
+            )?;
+        } else {
+            let topup = required_ev.saturating_sub(evidence_info.lamports());
+            if topup > 0 {
+                let ix = system_instruction::transfer(
+                    &ctx.accounts.payer.key(),
+                    &ctx.accounts.freeze_evidence.key(),
+                    topup,
+                );
+                anchor_lang::solana_program::program::invoke(
+                    &ix,
+                    &[
+                        ctx.accounts.payer.to_account_info(),
+                        evidence_info.clone(),
+                        ctx.accounts.system_program.to_account_info(),
+                    ],
+                )?;
+            }
+            let ix = system_instruction::allocate(
+                &ctx.accounts.freeze_evidence.key(),
+                (8 + FreezeEvidence::SIZE) as u64,
+            );
+            anchor_lang::solana_program::program::invoke_signed(
+                &ix,
+                &[
+                    evidence_info.clone(),
+                    ctx.accounts.system_program.to_account_info(),
+                ],
+                signer_ev,
+            )?;
+            let ix = system_instruction::assign(&ctx.accounts.freeze_evidence.key(), &crate::ID);
+            anchor_lang::solana_program::program::invoke_signed(
+                &ix,
+                &[
+                    evidence_info.clone(),
+                    ctx.accounts.system_program.to_account_info(),
+                ],
+                signer_ev,
+            )?;
+        }
+
+        // create freeze state PDA if it was absent (deferred until all
+        // validations have passed, so failed instructions leave no PDA)
+        if state_was_empty {
+            let rent = Rent::get()?;
+            let required = rent.minimum_balance(8 + FreezeState::SIZE);
+            let bump_arr = [state_bump];
+            let seeds: &[&[u8]] = &[b"freeze", wallet.as_ref(), &bump_arr];
+            let signer = &[seeds];
+            if freeze_info.lamports() == 0 {
+                let ix = system_instruction::create_account(
+                    &ctx.accounts.payer.key(),
+                    &ctx.accounts.freeze_state.key(),
+                    required,
+                    (8 + FreezeState::SIZE) as u64,
+                    &crate::ID,
+                );
+                anchor_lang::solana_program::program::invoke_signed(
+                    &ix,
+                    &[
+                        ctx.accounts.payer.to_account_info(),
+                        freeze_info.clone(),
+                        ctx.accounts.system_program.to_account_info(),
+                    ],
+                    signer,
+                )?;
+            } else {
+                let topup = required.saturating_sub(freeze_info.lamports());
+                if topup > 0 {
+                    let ix = system_instruction::transfer(
+                        &ctx.accounts.payer.key(),
+                        &ctx.accounts.freeze_state.key(),
+                        topup,
+                    );
+                    anchor_lang::solana_program::program::invoke(
+                        &ix,
+                        &[
+                            ctx.accounts.payer.to_account_info(),
+                            freeze_info.clone(),
+                            ctx.accounts.system_program.to_account_info(),
+                        ],
+                    )?;
+                }
+                let ix = system_instruction::allocate(
+                    &ctx.accounts.freeze_state.key(),
+                    (8 + FreezeState::SIZE) as u64,
+                );
+                anchor_lang::solana_program::program::invoke_signed(
+                    &ix,
+                    &[
+                        freeze_info.clone(),
+                        ctx.accounts.system_program.to_account_info(),
+                    ],
+                    signer,
+                )?;
+                let ix = system_instruction::assign(&ctx.accounts.freeze_state.key(), &crate::ID);
+                anchor_lang::solana_program::program::invoke_signed(
+                    &ix,
+                    &[
+                        freeze_info.clone(),
+                        ctx.accounts.system_program.to_account_info(),
+                    ],
+                    signer,
+                )?;
+            }
+        }
+
+        // write freeze state
+        write_account(&ctx.accounts.freeze_state, FreezeState::DISCRIMINATOR, &state)?;
+
+        // write evidence
+        let evidence = FreezeEvidence {
+            version: 1,
+            bump: evidence_bump,
+            wallet,
+            evidence_hash,
+            reason_code,
+            applied_at_ts: now_ts,
+        };
+        write_account(&ctx.accounts.freeze_evidence, FreezeEvidence::DISCRIMINATOR, &evidence)?;
+
+        emit!(FreezeEvent {
+            wallet,
+            freeze_kind: state.freeze_kind,
+            reason_code: state.reason_code,
+            frozen_by: state.frozen_by,
+            evidence_hash: state.evidence_hash,
+            frozen_until_ts: state.frozen_until_ts,
+            order_end_ts: state.order_end_ts,
+            slot: now_slot,
+            ts: now_ts,
+        });
+
+        Ok(())
+    }
+}
+
+#[derive(Accounts)]
+pub struct Freeze<'info> {
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// CHECK: wallet pubkey, read-only
+    pub wallet: UncheckedAccount<'info>,
+    /// CHECK: freeze state PDA, created or updated
+    #[account(mut)]
+    pub freeze_state: UncheckedAccount<'info>,
+    /// CHECK: freeze evidence PDA, created
+    #[account(mut)]
+    pub freeze_evidence: UncheckedAccount<'info>,
+    /// CHECK: optional dispute PDA for R1-R4 renewal
+    pub dispute: Option<UncheckedAccount<'info>>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
+}
+
+#[derive(Accounts)]
+pub struct OpenDispute<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub wallet: Signer<'info>,
+    /// CHECK: dispute PDA, created in instruction
+    #[account(mut)]
+    pub dispute: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
+}
+
+#[derive(Accounts)]
+pub struct CloseDispute<'info> {
+    pub wallet: Signer<'info>,
+    /// CHECK: dispute PDA, validated in instruction
+    #[account(mut)]
+    pub dispute: UncheckedAccount<'info>,
 }
 
 // ---------- accounts ----------
@@ -2335,6 +2926,115 @@ impl EpochRecord {
     pub const SIZE: usize = 146;
 }
 
+#[account]
+pub struct FreezeState {
+    pub version: u8,
+    pub bump: u8,
+    pub wallet: Pubkey,
+    pub freeze_kind: u8,
+    pub reason_code: u8,
+    pub frozen_by: Pubkey,
+    pub evidence_hash: [u8; 32],
+    pub applied_slot: u64,
+    pub applied_at_ts: i64,
+    pub frozen_until_ts: i64,
+    pub order_end_ts: i64,
+    pub basis_doc_hash: [u8; 32],
+    pub r5_market: u16,
+    pub dispute_id: [u8; 32],
+    pub last_freeze_end_ts: i64,
+    pub last_risk_freeze_by: Pubkey,
+    pub risk_window_start_ts: i64,
+    pub risk_total_secs: u64,
+    pub risk_freeze_count: u32,
+}
+impl FreezeState {
+    pub const SIZE: usize = 258;
+
+    pub fn new(wallet: Pubkey, bump: u8) -> Self {
+        Self {
+            version: 1,
+            bump,
+            wallet,
+            freeze_kind: 0,
+            reason_code: 0,
+            frozen_by: Pubkey::default(),
+            evidence_hash: [0u8; 32],
+            applied_slot: 0,
+            applied_at_ts: 0,
+            frozen_until_ts: 0,
+            order_end_ts: 0,
+            basis_doc_hash: [0u8; 32],
+            r5_market: 0,
+            dispute_id: [0u8; 32],
+            last_freeze_end_ts: 0,
+            last_risk_freeze_by: Pubkey::default(),
+            risk_window_start_ts: 0,
+            risk_total_secs: 0,
+            risk_freeze_count: 0,
+        }
+    }
+
+    pub fn is_active(&self, now_ts: i64) -> bool {
+        match self.freeze_kind {
+            1 => now_ts < self.frozen_until_ts,
+            2 => self.order_end_ts == 0 || now_ts < self.order_end_ts,
+            _ => false,
+        }
+    }
+
+    pub fn is_expired(&self, now_ts: i64) -> bool {
+        !self.is_active(now_ts)
+    }
+}
+
+#[account]
+pub struct FreezeEvidence {
+    pub version: u8,
+    pub bump: u8,
+    pub wallet: Pubkey,
+    pub evidence_hash: [u8; 32],
+    pub reason_code: u8,
+    pub applied_at_ts: i64,
+}
+impl FreezeEvidence {
+    pub const SIZE: usize = 75;
+}
+
+#[account]
+pub struct Dispute {
+    pub version: u8,
+    pub bump: u8,
+    pub wallet: Pubkey,
+    pub dispute_id: [u8; 32],
+    pub status: u8,
+    pub opened_at: i64,
+    pub closed_at: i64,
+}
+impl Dispute {
+    pub const SIZE: usize = 83;
+
+    pub fn new_open(wallet: Pubkey, dispute_id: [u8; 32], bump: u8, opened_at: i64) -> Self {
+        Self {
+            version: 1,
+            bump,
+            wallet,
+            dispute_id,
+            status: 1,
+            opened_at,
+            closed_at: 0,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.status == 1
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.status == 2
+    }
+}
+
 // ---------- events ----------
 
 #[event]
@@ -2423,6 +3123,44 @@ pub struct ExitModeOpened {
     pub opened_at: i64,
     pub opened_slot: u64,
     pub opened_by: Pubkey,
+}
+
+#[event]
+pub struct FreezeEvent {
+    pub wallet: Pubkey,
+    pub freeze_kind: u8,
+    pub reason_code: u8,
+    pub frozen_by: Pubkey,
+    pub evidence_hash: [u8; 32],
+    pub frozen_until_ts: i64,
+    pub order_end_ts: i64,
+    pub slot: u64,
+    pub ts: i64,
+}
+
+#[event]
+pub struct ReleaseEvent {
+    pub wallet: Pubkey,
+    pub freeze_kind: u8,
+    pub lift_doc_hash: [u8; 32],
+    pub slot: u64,
+    pub ts: i64,
+}
+
+#[event]
+pub struct DisputeOpened {
+    pub wallet: Pubkey,
+    pub dispute_id: [u8; 32],
+    pub slot: u64,
+    pub ts: i64,
+}
+
+#[event]
+pub struct DisputeClosed {
+    pub wallet: Pubkey,
+    pub dispute_id: [u8; 32],
+    pub slot: u64,
+    pub ts: i64,
 }
 
 // ---------- receipt ----------
@@ -2932,4 +3670,271 @@ pub enum ErrorCode {
     ExitDelayNotMet,
     #[msg("E44: exit already open")]
     ExitAlreadyOpen,
+    #[msg("E47: freeze code invalid")]
+    FreezeCodeInvalid,
+    #[msg("E48: evidence invalid")]
+    EvidenceInvalid,
+    #[msg("E49: freeze active")]
+    FreezeActive,
+    #[msg("E50: freeze duration invalid")]
+    FreezeDurationInvalid,
+    #[msg("E51: risk renewal blocked")]
+    RiskRenewalBlocked,
+    #[msg("E52: risk cap exceeded")]
+    RiskCapExceeded,
+    #[msg("E53: legal hold active")]
+    LegalHoldActive,
+    #[msg("E54: r5 order invalid")]
+    R5OrderInvalid,
+    #[msg("E55: r5 cannot shorten")]
+    R5CannotShorten,
+    #[msg("E56: r5 lift signers")]
+    R5LiftSigners,
+    #[msg("E57: r5 lift doc invalid")]
+    R5LiftDocInvalid,
+    #[msg("E58: no matching hold")]
+    NoMatchingHold,
+    #[msg("E59: release reason required")]
+    ReleaseReasonRequired,
+    #[msg("E60: dispute invalid")]
+    DisputeInvalid,
+    #[msg("E61: dispute not open")]
+    DisputeNotOpen,
+}
+
+// ---------- Phase 3 shared helpers ----------
+
+pub fn checked_ts_add(ts: i64, secs: u64) -> Result<i64> {
+    let secs_i64 = i64::try_from(secs).map_err(|_| ErrorCode::MathOverflow)?;
+    ts.checked_add(secs_i64).ok_or(ErrorCode::MathOverflow.into())
+}
+
+pub fn checked_ts_sub(ts: i64, secs: u64) -> Result<i64> {
+    let secs_i64 = i64::try_from(secs).map_err(|_| ErrorCode::MathOverflow)?;
+    ts.checked_sub(secs_i64).ok_or(ErrorCode::MathOverflow.into())
+}
+
+pub fn checked_i64_add(a: i64, b: i64) -> Result<i64> {
+    a.checked_add(b).ok_or(ErrorCode::MathOverflow.into())
+}
+
+pub fn checked_i64_sub(a: i64, b: i64) -> Result<i64> {
+    a.checked_sub(b).ok_or(ErrorCode::MathOverflow.into())
+}
+
+pub fn checked_u64_add(a: u64, b: u64) -> Result<u64> {
+    a.checked_add(b).ok_or(ErrorCode::MathOverflow.into())
+}
+
+pub fn checked_u64_sub(a: u64, b: u64) -> Result<u64> {
+    a.checked_sub(b).ok_or(ErrorCode::MathOverflow.into())
+}
+
+pub fn freeze_pda(wallet: Pubkey) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[b"freeze", wallet.as_ref()], &crate::ID)
+}
+
+pub fn freeze_evidence_pda(wallet: Pubkey, evidence_hash: [u8; 32]) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[b"freeze_evidence", wallet.as_ref(), evidence_hash.as_slice()], &crate::ID)
+}
+
+pub fn dispute_pda(wallet: Pubkey, dispute_id: [u8; 32]) -> (Pubkey, u8) {
+    Pubkey::find_program_address(&[b"dispute", wallet.as_ref(), dispute_id.as_slice()], &crate::ID)
+}
+
+pub fn validate_canonical_bump(
+    expected: Pubkey,
+    actual: Pubkey,
+    stored_bump: u8,
+    canonical_bump: u8,
+) -> Result<()> {
+    require_keys_eq!(actual, expected, ErrorCode::InvalidPda);
+    require!(stored_bump == canonical_bump, ErrorCode::InvalidPda);
+    Ok(())
+}
+
+pub fn freeze_state_active(state: &FreezeState, now_ts: i64) -> bool {
+    state.is_active(now_ts)
+}
+
+pub fn freeze_hold_active(state: Option<&FreezeState>, now_ts: i64) -> bool {
+    state.map_or(false, |s| s.is_active(now_ts))
+}
+
+pub fn has_active_hold(state: Option<&FreezeState>, now_ts: i64) -> bool {
+    freeze_hold_active(state, now_ts)
+}
+
+pub fn init_freeze_state(state: &mut FreezeState, wallet: Pubkey, bump: u8) {
+    *state = FreezeState::new(wallet, bump);
+}
+
+pub fn validate_freeze_state(state: &FreezeState, wallet: Pubkey, canonical_bump: u8) -> Result<()> {
+    require!(state.version == 1, ErrorCode::BadVersion);
+    require_keys_eq!(state.wallet, wallet, ErrorCode::WalletMismatch);
+    require!(state.bump == canonical_bump, ErrorCode::InvalidPda);
+    Ok(())
+}
+
+pub fn validate_dispute(dispute: &Dispute, wallet: Pubkey, canonical_bump: u8) -> Result<()> {
+    require!(dispute.version == 1, ErrorCode::BadVersion);
+    require_keys_eq!(dispute.wallet, wallet, ErrorCode::WalletMismatch);
+    require!(dispute.bump == canonical_bump, ErrorCode::InvalidPda);
+    require!(dispute.status == 1 || dispute.status == 2, ErrorCode::DisputeInvalid);
+    Ok(())
+}
+
+pub fn validate_dispute_status(status: u8) -> Result<()> {
+    require!(status == 1 || status == 2, ErrorCode::DisputeInvalid);
+    Ok(())
+}
+
+pub fn validate_reason_code(code: u8) -> Result<()> {
+    require!(code >= 1 && code <= 5, ErrorCode::FreezeCodeInvalid);
+    Ok(())
+}
+
+pub fn validate_nonzero_pubkey(pk: Pubkey) -> Result<()> {
+    require!(pk != Pubkey::default(), ErrorCode::InvalidParameter);
+    Ok(())
+}
+
+pub fn validate_evidence_hash(hash: [u8; 32]) -> Result<()> {
+    require!(hash != [0u8; 32], ErrorCode::EvidenceInvalid);
+    Ok(())
+}
+
+pub fn r5_hold_active(state: &FreezeState, now_ts: i64) -> bool {
+    state.freeze_kind == 2 && (state.order_end_ts == 0 || now_ts < state.order_end_ts)
+}
+
+pub fn risk_hold_active(state: &FreezeState, now_ts: i64) -> bool {
+    state.freeze_kind == 1 && now_ts < state.frozen_until_ts
+}
+
+#[cfg(test)]
+mod phase3_unit2_tests {
+    use super::*;
+
+    #[test]
+    fn freeze_state_size_is_258() {
+        assert_eq!(FreezeState::SIZE, 258);
+        assert_eq!(8 + FreezeState::SIZE, 266);
+    }
+
+    #[test]
+    fn freeze_evidence_size_is_75() {
+        assert_eq!(FreezeEvidence::SIZE, 75);
+        assert_eq!(8 + FreezeEvidence::SIZE, 83);
+    }
+
+    #[test]
+    fn dispute_size_is_83() {
+        assert_eq!(Dispute::SIZE, 83);
+        assert_eq!(8 + Dispute::SIZE, 91);
+    }
+
+    #[test]
+    fn risk_constants_are_correct() {
+        assert_eq!(RISK_MAX_HOLD_SECS, 259200);
+        assert_eq!(RISK_WINDOW_SECS, 2592000);
+        assert_eq!(RISK_MAX_TOTAL_SECS, 518400);
+    }
+
+    #[test]
+    fn freeze_state_active_boundary() {
+        let mut fs = FreezeState::new(Pubkey::default(), 0);
+        fs.freeze_kind = 1;
+        fs.frozen_until_ts = 100;
+        assert!(freeze_state_active(&fs, 99));
+        assert!(!freeze_state_active(&fs, 100));
+        assert!(!freeze_state_active(&fs, 101));
+    }
+
+    #[test]
+    fn r5_indefinite_and_finite() {
+        let mut fs = FreezeState::new(Pubkey::default(), 0);
+        fs.freeze_kind = 2;
+        fs.order_end_ts = 0;
+        assert!(freeze_state_active(&fs, 0));
+        assert!(freeze_state_active(&fs, i64::MAX));
+        fs.order_end_ts = 100;
+        assert!(freeze_state_active(&fs, 99));
+        assert!(!freeze_state_active(&fs, 100));
+        assert!(!freeze_state_active(&fs, 101));
+    }
+
+    #[test]
+    fn missing_freeze_state_means_no_hold() {
+        assert!(!freeze_hold_active(None, 10));
+        assert!(!has_active_hold(None, 10));
+    }
+
+    #[test]
+    fn checked_ts_add_overflow() {
+        assert!(checked_ts_add(i64::MAX, 1).is_err());
+        assert_eq!(checked_ts_add(10, 5).unwrap(), 15);
+    }
+
+    #[test]
+    fn checked_ts_sub_underflow() {
+        assert!(checked_ts_sub(i64::MIN, 1).is_err());
+        assert_eq!(checked_ts_sub(10, 5).unwrap(), 5);
+    }
+
+    #[test]
+    fn checked_u64_overflow() {
+        assert!(checked_u64_add(u64::MAX, 1).is_err());
+        assert!(checked_u64_sub(0, 1).is_err());
+        assert_eq!(checked_u64_add(1, 2).unwrap(), 3);
+        assert_eq!(checked_u64_sub(5, 2).unwrap(), 3);
+    }
+
+    #[test]
+    fn dispute_status_validation() {
+        assert!(validate_dispute_status(1).is_ok());
+        assert!(validate_dispute_status(2).is_ok());
+        assert!(validate_dispute_status(0).is_err());
+        assert!(validate_dispute_status(3).is_err());
+    }
+
+    #[test]
+    fn reason_code_validation() {
+        assert!(validate_reason_code(1).is_ok());
+        assert!(validate_reason_code(5).is_ok());
+        assert!(validate_reason_code(0).is_err());
+        assert!(validate_reason_code(6).is_err());
+    }
+
+    #[test]
+    fn evidence_hash_validation() {
+        assert!(validate_evidence_hash([0u8; 32]).is_err());
+        assert!(validate_evidence_hash([1u8; 32]).is_ok());
+    }
+
+    #[test]
+    fn pda_seed_derivation() {
+        let wallet = Pubkey::new_from_array([7u8; 32]);
+        let (addr, bump) = freeze_pda(wallet);
+        let (addr2, bump2) = Pubkey::find_program_address(&[b"freeze", wallet.as_ref()], &crate::ID);
+        assert_eq!(addr, addr2);
+        assert_eq!(bump, bump2);
+        assert!(bump <= 255);
+    }
+
+    #[test]
+    fn canonical_bump_validation() {
+        let pk = Pubkey::new_from_array([1u8; 32]);
+        assert!(validate_canonical_bump(pk, pk, 5, 5).is_ok());
+        assert!(validate_canonical_bump(pk, pk, 4, 5).is_err());
+        let pk2 = Pubkey::new_from_array([2u8; 32]);
+        assert!(validate_canonical_bump(pk, pk2, 5, 5).is_err());
+    }
+
+    #[test]
+    fn dispute_open_closed() {
+        let d = Dispute::new_open(Pubkey::default(), [1u8; 32], 1, 42);
+        assert!(d.is_open());
+        assert!(!d.is_closed());
+    }
 }
