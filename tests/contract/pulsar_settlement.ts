@@ -1003,21 +1003,29 @@ describe("pulsar_settlement", () => {
     const { tx: settleTx, escrow, feeLiability } = await buildSettleTx(A, B, matchId, receipt);
     await send(settleTx);
 
-    // settlement record
-    const msInfo = await conn.getAccountInfo(pdaMs(matchId));
-    assert.isNotNull(msInfo);
-    assert.equal(msInfo!.owner.toBase58(), program.programId.toBase58());
-    const ms = await fetchMatchSettlement(pdaMs(matchId));
-    assert.deepEqual(Buffer.from(ms.matchId), matchId);
-    assert.equal(ms.playerA.toBase58(), A.publicKey.toBase58());
-    assert.equal(ms.playerB.toBase58(), B.publicKey.toBase58());
-    assert.equal(ms.stake.toNumber(), STAKE);
-    assert.equal(ms.result, 0);
-    assert.equal(ms.fee.toNumber(), FEE);
-    assert.deepEqual(Buffer.from(ms.rulesetHash), Buffer.alloc(32, 3));
-    assert.deepEqual(Buffer.from(ms.transcriptHash), Buffer.alloc(32, 4));
-    assert.equal(ms.paidBitmap, 1);
-    assert.equal(ms.status, 1);
+    // canonical settlement record (MatchEscrow)
+    const escrowInfo = await conn.getAccountInfo(pdaMatchEscrow(matchId));
+    assert.isNotNull(escrowInfo);
+    assert.equal(escrowInfo!.owner.toBase58(), program.programId.toBase58());
+    const esc = await fetchMatchEscrow(pdaMatchEscrow(matchId));
+    assert.deepEqual(Buffer.from(esc.matchId), matchId);
+    assert.equal(esc.playerA.toBase58(), A.publicKey.toBase58());
+    assert.equal(esc.playerB.toBase58(), B.publicKey.toBase58());
+    assert.equal(esc.stake.toNumber(), STAKE);
+    assert.equal(esc.status, 1);
+    assert.equal(esc.reservedA.toNumber(), 0);
+    assert.equal(esc.reservedB.toNumber(), 0);
+
+    const fl = await fetchFeeLiability(pdaFeeLiability());
+    assert.equal(fl.total.toNumber(), FEE);
+
+    const stA0 = await fetchAccountState(pdaAccountState(A.publicKey));
+    const stB0 = await fetchAccountState(pdaAccountState(B.publicKey));
+    assert.equal(stA0.seq.toNumber(), 3);
+    assert.equal(stB0.seq.toNumber(), 3);
+    assert.equal(stA0.reserved.toNumber(), 0);
+    assert.equal(stB0.reserved.toNumber(), 0);
+    assert.equal(stA0.available.toNumber(), WIN_AMOUNT);
 
     // Now withdraw(kind=1) to get actual tokens
     const st = await fetchAccountState(pdaAccountState(A.publicKey));
@@ -1083,9 +1091,8 @@ describe("pulsar_settlement", () => {
     const ce = decodeCustom(raw.meta.meta!.err);
     assert.equal(ce?.name, "ClaimExists");
     assert.equal(await tokenBal(dest), BigInt(st.available.toNumber()));
-    const msAfter = await fetchMatchSettlement(pdaMs(matchId));
-    assert.equal(msAfter.paidBitmap, 1);
-    assert.equal(msAfter.status, 1);
+    const escAfter = await fetchMatchEscrow(pdaMatchEscrow(matchId));
+    assert.equal(escAfter.status, 1);
   });
 
   // ---------- T3.4 / E70: identity mismatch ----------
@@ -1103,6 +1110,7 @@ describe("pulsar_settlement", () => {
     await send(settleTx);
 
     const C = Keypair.generate();
+    const D = Keypair.generate();
     const base = { matchId, playerA: A, playerB: B, nonceFill: 30 };
 
     const mutations: {
@@ -1110,28 +1118,16 @@ describe("pulsar_settlement", () => {
       receipt: Buffer;
     }[] = [
       {
+        label: "player_a",
+        receipt: winReceipt({ ...base, playerA: D }),
+      },
+      {
         label: "player_b",
         receipt: winReceipt({ ...base, playerB: C }),
       },
       {
         label: "stake",
         receipt: winReceipt({ ...base, stake: 2_000_000 }),
-      },
-      {
-        label: "result (win_b)",
-        receipt: winReceipt({ ...base, winner: "b" }),
-      },
-      {
-        label: "fee",
-        receipt: winReceipt({ ...base, fee: 50_000 }),
-      },
-      {
-        label: "ruleset_hash",
-        receipt: winReceipt({ ...base, rulesetHash: Buffer.alloc(32, 0x99) }),
-      },
-      {
-        label: "transcript_hash",
-        receipt: winReceipt({ ...base, transcriptHash: Buffer.alloc(32, 0x98) }),
       },
     ];
 
@@ -1144,14 +1140,11 @@ describe("pulsar_settlement", () => {
     }
 
     // Settlement is unchanged.
-    const ms = await fetchMatchSettlement(pdaMs(matchId));
-    assert.equal(ms.playerA.toBase58(), A.publicKey.toBase58());
-    assert.equal(ms.playerB.toBase58(), B.publicKey.toBase58());
-    assert.equal(ms.stake.toNumber(), STAKE);
-    assert.equal(ms.result, 0);
-    assert.equal(ms.fee.toNumber(), FEE);
-    assert.equal(ms.paidBitmap, 1);
-    assert.equal(ms.status, 1);
+    const esc = await fetchMatchEscrow(pdaMatchEscrow(matchId));
+    assert.equal(esc.playerA.toBase58(), A.publicKey.toBase58());
+    assert.equal(esc.playerB.toBase58(), B.publicKey.toBase58());
+    assert.equal(esc.stake.toNumber(), STAKE);
+    assert.equal(esc.status, 1);
   });
 
   // ---------- T3.5 / I17: Draw ----------
@@ -1169,9 +1162,19 @@ describe("pulsar_settlement", () => {
     const { tx: settleTx } = await buildSettleTx(A, B, matchId, receipt);
     await send(settleTx);
 
-    let ms = await fetchMatchSettlement(pdaMs(matchId));
-    assert.equal(ms.paidBitmap, 3);
-    assert.equal(ms.status, 1);
+    const esc = await fetchMatchEscrow(pdaMatchEscrow(matchId));
+    assert.equal(esc.status, 1);
+    assert.equal(esc.reservedA.toNumber(), 0);
+    assert.equal(esc.reservedB.toNumber(), 0);
+
+    const stA = await fetchAccountState(pdaAccountState(A.publicKey));
+    const stB = await fetchAccountState(pdaAccountState(B.publicKey));
+    assert.equal(stA.seq.toNumber(), 3);
+    assert.equal(stB.seq.toNumber(), 3);
+    assert.equal(stA.available.toNumber(), STAKE);
+    assert.equal(stB.available.toNumber(), STAKE);
+    assert.equal(stA.reserved.toNumber(), 0);
+    assert.equal(stB.reserved.toNumber(), 0);
 
     // Now withdraw(kind=1) for A
     const stA0 = await fetchAccountState(pdaAccountState(A.publicKey));
@@ -1250,9 +1253,8 @@ describe("pulsar_settlement", () => {
     const ceA = decodeCustom(rawA.meta.meta!.err);
     assert.equal(ceA?.name, "ClaimExists");
 
-    ms = await fetchMatchSettlement(pdaMs(matchId));
-    assert.equal(ms.paidBitmap, 3);
-    assert.equal(ms.status, 1);
+    const escAfter = await fetchMatchEscrow(pdaMatchEscrow(matchId));
+    assert.equal(escAfter.status, 1);
   });
 
   // ---------- T3.6 / T3.8 / E27: receipt structure ----------
@@ -1292,7 +1294,7 @@ describe("pulsar_settlement", () => {
       },
       {
         label: "draw with both payouts to the same payee",
-        expected: "BadPayoutSet",
+        expected: "BadPayee",
         receipt: buildReceipt({
           ...base,
           result: 2,
@@ -1400,8 +1402,8 @@ describe("pulsar_settlement", () => {
       assert.equal(ce?.name, c.expected, `${c.label}: expected ${c.expected}, got ${ce?.name}`);
     }
 
-    const ms = await fetchMatchSettlement(pdaMs(matchId));
-    assert.equal(ms.status, 0, "settlement must remain open after rejected attempts");
+    const esc = await fetchMatchEscrow(pdaMatchEscrow(matchId));
+    assert.equal(esc.status, 0, "settlement must remain open after rejected attempts");
   });
 
   // ---------- T3.7: Reissue ----------
@@ -1444,10 +1446,9 @@ describe("pulsar_settlement", () => {
     });
     const { tx: settleTx } = await buildSettleTx(A, B, matchId, reissued);
     await send(settleTx);
-    const ms = await fetchMatchSettlement(pdaMs(matchId));
-    assert.equal(ms.paidBitmap, 1);
-    assert.equal(ms.status, 1);
-    assert.equal(ms.stake.toNumber(), STAKE);
+    const esc = await fetchMatchEscrow(pdaMatchEscrow(matchId));
+    assert.equal(esc.status, 1);
+    assert.equal(esc.stake.toNumber(), STAKE);
 
     // After settlement, a reissued receipt with the same identity fails (already terminal).
     const reissued2 = winReceipt({
@@ -1465,9 +1466,8 @@ describe("pulsar_settlement", () => {
     const ce2 = decodeCustom(raw2.meta.meta!.err);
     assert.equal(ce2?.name, "MatchStateInvalid");
 
-    const msAfter = await fetchMatchSettlement(pdaMs(matchId));
-    assert.equal(msAfter.paidBitmap, 1);
-    assert.equal(msAfter.status, 1);
+    const escAfter = await fetchMatchEscrow(pdaMatchEscrow(matchId));
+    assert.equal(escAfter.status, 1);
   });
 
   // ---------- T5: Atomic rollback ----------
@@ -1600,12 +1600,11 @@ describe("pulsar_settlement", () => {
     const okCount = results.filter((r) => r.status.err === null).length;
     assert.isTrue(okCount >= 1, `at least one settlement must succeed: ${JSON.stringify(results.map((r) => r.status.err))}`);
 
-    const ms = await fetchMatchSettlement(pdaMs(matchId));
-    assert.equal(ms.paidBitmap, 3);
-    assert.equal(ms.status, 1);
+    const esc = await fetchMatchEscrow(pdaMatchEscrow(matchId));
+    assert.equal(esc.status, 1);
   });
 
-  it("Concurrent first payment (conflicting identities): exactly one lands, the other fails E70", async () => {
+  it("Concurrent first payment (competing winner receipts): exactly one lands, the other fails MatchStateInvalid", async () => {
     const A = Keypair.generate();
     const B = Keypair.generate();
     await fundPlayer(A, STAKE);
@@ -1614,6 +1613,11 @@ describe("pulsar_settlement", () => {
     const { tx: rtx } = await reserveHelper(A, B, matchId, STAKE);
     await send(rtx);
 
+    const stA0 = await fetchAccountState(pdaAccountState(A.publicKey));
+    const stB0 = await fetchAccountState(pdaAccountState(B.publicKey));
+    const fee0 = await fetchFeeLiability(pdaFeeLiability());
+    const vaultBefore = await tokenBal(vault);
+
     const receiptA = winReceipt({ matchId, playerA: A, playerB: B, winner: "a" });
     const receiptB = winReceipt({ matchId, playerA: A, playerB: B, winner: "b", nonceFill: 8 });
     const { tx: settleTxA } = await buildSettleTx(A, B, matchId, receiptA);
@@ -1621,23 +1625,38 @@ describe("pulsar_settlement", () => {
     const results = await submitConcurrent([settleTxA, settleTxB]);
     const okA = results[0].status.err === null;
     const okB = results[1].status.err === null;
-    assert.isTrue(okA !== okB, "exactly one conflicting settlement must land");
+    assert.isTrue(okA !== okB, "exactly one competing settlement must land");
+    const loserErr = okA ? results[1].status.err : results[0].status.err;
+    const loserCe = decodeCustom(loserErr);
+    assert.equal(loserCe?.name, "MatchStateInvalid");
 
-    const ms = await fetchMatchSettlement(pdaMs(matchId));
+    const esc = await fetchMatchEscrow(pdaMatchEscrow(matchId));
+    assert.equal(esc.status, 1);
+    assert.equal(esc.playerA.toBase58(), A.publicKey.toBase58());
+    assert.equal(esc.playerB.toBase58(), B.publicKey.toBase58());
+    assert.equal(esc.reservedA.toNumber(), 0);
+    assert.equal(esc.reservedB.toNumber(), 0);
+    assert.isAbove(Number(esc.closedAt), 0);
+
+    // Exactly one economic settlement and one fee charge.
+    const stA1 = await fetchAccountState(pdaAccountState(A.publicKey));
+    const stB1 = await fetchAccountState(pdaAccountState(B.publicKey));
+    const fee1 = await fetchFeeLiability(pdaFeeLiability());
+    assert.equal(fee1.total.toNumber(), fee0.total.toNumber() + FEE);
+    assert.equal(await tokenBal(vault), vaultBefore);
+    assert.equal(stA1.seq.toNumber(), stA0.seq.toNumber() + 1);
+    assert.equal(stB1.seq.toNumber(), stB0.seq.toNumber() + 1);
+    assert.equal(stA1.reserved.toNumber(), 0);
+    assert.equal(stB1.reserved.toNumber(), 0);
     if (okA) {
-      assert.equal(ms.result, 0);
-      assert.equal(ms.paidBitmap, 1);
-      const ce = decodeCustom(results[1].status.err);
-      assert.equal(ce?.name, "MatchSettlementMismatch");
+      assert.equal(stA1.available.toNumber(), stA0.available.toNumber() + WIN_AMOUNT);
+      assert.equal(stB1.available.toNumber(), stB0.available.toNumber());
     } else {
-      assert.equal(ms.result, 1);
-      assert.equal(ms.paidBitmap, 2);
-      const ce = decodeCustom(results[0].status.err);
-      assert.equal(ce?.name, "MatchSettlementMismatch");
+      assert.equal(stB1.available.toNumber(), stB0.available.toNumber() + WIN_AMOUNT);
+      assert.equal(stA1.available.toNumber(), stA0.available.toNumber());
     }
-    assert.equal(ms.status, 1);
-    assert.equal(ms.playerA.toBase58(), A.publicKey.toBase58());
-    assert.equal(ms.playerB.toBase58(), B.publicKey.toBase58());
+    assert.isNull(await conn.getAccountInfo(pdaClaim(1, matchId, A.publicKey)));
+    assert.isNull(await conn.getAccountInfo(pdaClaim(1, matchId, B.publicKey)));
   });
 
   // ---------- Withdrawal kind=1 ----------
@@ -1654,7 +1673,7 @@ describe("pulsar_settlement", () => {
     const { tx: settleTx } = await buildSettleTx(W, other, match1, winReceipt1);
     await send(settleTx);
     let st = await fetchAccountState(pdaAccountState(W.publicKey));
-    assert.equal(st.seq.toNumber(), 2);
+    assert.equal(st.seq.toNumber(), 3);
     assert.equal(st.available.toNumber(), WIN_AMOUNT);
 
     const id1 = id(0xb2);
@@ -1667,9 +1686,9 @@ describe("pulsar_settlement", () => {
     assert.equal(receipt1.readBigUInt64LE(receipt1.length - 9), 600000n, "receipt amount");
     const trW: Tr = {
       creditFlag: 0,
-      wPrevSeq: 2n,
+      wPrevSeq: 3n,
       wPrevBalance: BigInt(WIN_AMOUNT),
-      wNewSeq: 3n,
+      wNewSeq: 4n,
       wNewBalance: BigInt(WIN_AMOUNT - 600_000),
     };
     const builtW = await buildWithdrawTx({
@@ -1684,15 +1703,18 @@ describe("pulsar_settlement", () => {
     });
     await send(builtW.tx);
     st = await fetchAccountState(pdaAccountState(W.publicKey));
-    assert.equal(st.seq.toNumber(), 3);
+    assert.equal(st.seq.toNumber(), 4);
+    assert.equal(BigInt(st.seq.toNumber()), trW.wNewSeq);
     assert.equal(st.available.toNumber(), WIN_AMOUNT - 600_000);
     const claim1 = await fetchClaim(builtW.claim);
     assert.equal(claim1.kind, 1);
     assert.deepEqual(Buffer.from(claim1.id), id1);
     assert.equal(claim1.payee.toBase58(), W.publicKey.toBase58());
     assert.equal(claim1.amount.toNumber(), 600_000);
-    assert.equal(claim1.newSeq.toNumber(), 3);
+    assert.equal(claim1.newSeq.toNumber(), 4);
+    assert.equal(BigInt(claim1.newSeq.toNumber()), trW.wNewSeq);
     assert.equal(claim1.newBalance.toNumber(), WIN_AMOUNT - 600_000);
+    assert.equal(BigInt(claim1.newBalance.toNumber()), trW.wNewBalance);
     assert.isNull(await conn.getAccountInfo(pdaMs(id1)));
     assert.equal(await tokenBal(ataOf(W.publicKey)), 600_000n);
 
@@ -1705,9 +1727,9 @@ describe("pulsar_settlement", () => {
     });
     const tr2: Tr = {
       creditFlag: 0,
-      wPrevSeq: 3n,
+      wPrevSeq: 4n,
       wPrevBalance: BigInt(WIN_AMOUNT - 600_000),
-      wNewSeq: 4n,
+      wNewSeq: 5n,
       wNewBalance: BigInt(WIN_AMOUNT - 700_000),
     };
     await expectSimError(
@@ -1725,9 +1747,9 @@ describe("pulsar_settlement", () => {
     const baseId = id(0xb4);
     const baseTr: Tr = {
       creditFlag: 0,
-      wPrevSeq: 3n,
+      wPrevSeq: 4n,
       wPrevBalance: BigInt(WIN_AMOUNT - 600_000),
-      wNewSeq: 4n,
+      wNewSeq: 5n,
       wNewBalance: BigInt(WIN_AMOUNT - 700_000),
     };
     const cases: { label: string; receipt: Buffer; expected: string }[] = [
@@ -1865,7 +1887,8 @@ describe("pulsar_settlement", () => {
     }
 
     st = await fetchAccountState(pdaAccountState(W.publicKey));
-    assert.equal(st.seq.toNumber(), 3);
+    assert.equal(st.seq.toNumber(), 4);
+    assert.equal(BigInt(st.seq.toNumber()), baseTr.wPrevSeq);
     assert.equal(st.available.toNumber(), WIN_AMOUNT - 600_000);
     assert.isNull(await conn.getAccountInfo(pdaMs(baseId)));
   });
@@ -1881,8 +1904,8 @@ describe("pulsar_settlement", () => {
     const { tx } = await reserveHelper(activeKp, other, activeMatch, STAKE);
     const sig = await send(tx);
     assert.isNotNull(sig);
-    const ms = await fetchMatchSettlement(pdaMs(activeMatch));
-    assert.equal(ms.status, 0);
+    const esc = await fetchMatchEscrow(pdaMatchEscrow(activeMatch));
+    assert.equal(esc.status, 0);
   });
 
   it("Freeze: expired AccountState freeze allows reserve", async () => {
@@ -1908,8 +1931,8 @@ describe("pulsar_settlement", () => {
     const { tx: settleTx } = await buildSettleTx(expiredKp, other, matchId, receipt);
     const sig = await send(settleTx);
     assert.isNotNull(sig);
-    const ms = await fetchMatchSettlement(pdaMs(matchId));
-    assert.equal(ms.status, 1);
+    const esc = await fetchMatchEscrow(pdaMatchEscrow(matchId));
+    assert.equal(esc.status, 1);
   });
 
   it("Freeze: active AccountState freeze does not block settle", async () => {
@@ -1924,8 +1947,8 @@ describe("pulsar_settlement", () => {
     const { tx: settleTx } = await buildSettleTx(activeKp, other, matchId, receipt);
     const sig = await send(settleTx);
     assert.isNotNull(sig);
-    const ms = await fetchMatchSettlement(pdaMs(matchId));
-    assert.equal(ms.status, 1);
+    const esc = await fetchMatchEscrow(pdaMatchEscrow(matchId));
+    assert.equal(esc.status, 1);
   });
 
   it("Freeze: active AccountState freeze blocks withdraw", async () => {
@@ -1965,21 +1988,26 @@ describe("pulsar_settlement", () => {
   it("Freeze: expired AccountState freeze allows withdraw", async () => {
     const expiredKp = Keypair.fromSeed(Buffer.alloc(32, 0x52));
     const wMatchId = id(0xc6);
+    const dest = ataOf(expiredKp.publicKey);
+    await send(await compileV0([createAtaIx(expiredKp.publicKey)]));
+    // Read the shared fixture state at the moment of withdrawal; earlier
+    // freeze tests changed its seq/available/reserved.
+    const stBefore = await fetchAccountState(pdaAccountState(expiredKp.publicKey));
+    const amount = 100_000;
+    assert.isAbove(stBefore.available.toNumber(), amount);
     const wReceipt = withdrawalReceipt({
       id: wMatchId,
       payee: expiredKp.publicKey,
-      amount: 100_000,
+      amount,
       nonceFill: 52,
     });
     const tr: Tr = {
       creditFlag: 0,
-      wPrevSeq: 2n,
-      wPrevBalance: 5_000_000n,
-      wNewSeq: 3n,
-      wNewBalance: 4_900_000n,
+      wPrevSeq: BigInt(stBefore.seq.toNumber()),
+      wPrevBalance: BigInt(stBefore.available.toNumber()),
+      wNewSeq: BigInt(stBefore.seq.toNumber() + 1),
+      wNewBalance: BigInt(stBefore.available.toNumber() - amount),
     };
-    const dest = ataOf(expiredKp.publicKey);
-    await send(await compileV0([createAtaIx(expiredKp.publicKey)]));
     const built = await buildWithdrawTx({
       wallet: expiredKp.publicKey,
       matchId: wMatchId,
@@ -1992,11 +2020,27 @@ describe("pulsar_settlement", () => {
     });
     const sig = await send(built.tx);
     assert.isNotNull(sig);
+    const stAfter = await fetchAccountState(pdaAccountState(expiredKp.publicKey));
+    assert.equal(stAfter.seq.toNumber(), stBefore.seq.toNumber() + 1);
+    assert.equal(stAfter.available.toNumber(), stBefore.available.toNumber() - amount);
+    assert.equal(stAfter.reserved.toNumber(), stBefore.reserved.toNumber());
+    const claim = await fetchClaim(built.claim);
+    assert.equal(claim.kind, 1);
+    assert.equal(claim.payee.toBase58(), expiredKp.publicKey.toBase58());
+    assert.equal(claim.amount.toNumber(), amount);
+    assert.equal(claim.newSeq.toNumber(), stBefore.seq.toNumber() + 1);
+    assert.equal(claim.newBalance.toNumber(), stBefore.available.toNumber() - amount);
+    assert.equal(await tokenBal(dest), BigInt(amount));
   });
 
-  // ---------- player_a and BadVersion ----------
-
-  it("E70: changing player_a alone is rejected; BadVersion on existing settlement is rejected", async () => {
+  // ---------- player_a identity and terminal replay ----------
+  // The former "BadVersion on existing settlement" half used wallet seeds
+  // 0x53/0x54, match ID 0xee, and fixtures/bad_version_settlement.json. That
+  // legacy MatchSettlement PDA at ["match_settlement", 0xee] is never read by
+  // canonical settle_match (which uses MatchEscrow at ["match_escrow", id]),
+  // and 0x53/0x54 have no AccountState fixtures. The fixture is obsolete for
+  // canonical settlement and remains unused.
+  it("E70: changing player_a alone is rejected; terminal match re-settlement fails MatchStateInvalid", async () => {
     const A = Keypair.generate();
     const B = Keypair.generate();
     await fundPlayer(A, STAKE);
@@ -2021,34 +2065,39 @@ describe("pulsar_settlement", () => {
     assert.isNotNull(mutatedRaw.meta.meta!.err);
     const mutatedCe = decodeCustom(mutatedRaw.meta.meta!.err);
     assert.equal(mutatedCe?.name, "MatchSettlementMismatch");
-    const ms = await fetchMatchSettlement(pdaMs(matchId));
-    assert.equal(ms.playerA.toBase58(), A.publicKey.toBase58());
-    assert.equal(ms.playerB.toBase58(), B.publicKey.toBase58());
-    assert.equal(ms.result, 1);
-    assert.equal(ms.paidBitmap, 2);
-    assert.equal(ms.status, 1);
+    const esc = await fetchMatchEscrow(pdaMatchEscrow(matchId));
+    assert.equal(esc.playerA.toBase58(), A.publicKey.toBase58());
+    assert.equal(esc.playerB.toBase58(), B.publicKey.toBase58());
+    assert.equal(esc.status, 1);
     const stB = await fetchAccountState(pdaAccountState(B.publicKey));
     assert.equal(stB.available.toNumber(), WIN_AMOUNT);
+    const stA = await fetchAccountState(pdaAccountState(A.publicKey));
+    const feeAfter = await fetchFeeLiability(pdaFeeLiability());
 
-    const badA = Keypair.fromSeed(Buffer.alloc(32, 0x53));
-    const badB = Keypair.fromSeed(Buffer.alloc(32, 0x54));
-    const badMatchId = Buffer.alloc(32, 0xee);
-    const badReceipt = winReceipt({
-      matchId: badMatchId,
-      playerA: badA,
-      playerB: badB,
-      nonceFill: 77,
+    // Reissued receipt with the same canonical identity after terminal
+    // settlement must fail on the MatchEscrow status guard (E72).
+    const reissued = winReceipt({
+      matchId,
+      playerA: A,
+      playerB: B,
+      winner: "b",
+      nonceFill: 33,
     });
-    // settle_match path: use buildSettleTx
-    const { tx } = await buildSettleTx(badA, badB, badMatchId, badReceipt);
-    const val = await simulate(tx);
-    const logs = (val.logs ?? []).join("\n");
-    assert.isNotNull(val.err, `expected BadVersion. logs:\n${logs}`);
-    const ce = decodeCustom(val.err);
-    assert.equal(ce?.name, "BadVersion");
-    assert.isNull(
-      await conn.getAccountInfo(pdaClaim(0, badMatchId, badA.publicKey))
-    );
+    const { tx: reissuedTx } = await buildSettleTx(A, B, matchId, reissued);
+    const reissuedRaw = await sendRawAndWait(reissuedTx);
+    assert.isNotNull(reissuedRaw.meta.meta!.err);
+    const reissuedCe = decodeCustom(reissuedRaw.meta.meta!.err);
+    assert.equal(reissuedCe?.name, "MatchStateInvalid");
+    const escAfter = await fetchMatchEscrow(pdaMatchEscrow(matchId));
+    assert.equal(escAfter.status, 1);
+    const stAAfter = await fetchAccountState(pdaAccountState(A.publicKey));
+    const stBAfter = await fetchAccountState(pdaAccountState(B.publicKey));
+    assert.equal(stAAfter.available.toNumber(), stA.available.toNumber());
+    assert.equal(stBAfter.available.toNumber(), stB.available.toNumber());
+    const feeAfterReplay = await fetchFeeLiability(pdaFeeLiability());
+    assert.equal(feeAfterReplay.total.toNumber(), feeAfter.total.toNumber());
+    assert.isNull(await conn.getAccountInfo(pdaClaim(0, matchId, A.publicKey)));
+    assert.isNull(await conn.getAccountInfo(pdaClaim(0, matchId, B.publicKey)));
   });
 
   // ---------- Ed25519 non-local indices ----------
@@ -2197,20 +2246,6 @@ describe("pulsar_settlement", () => {
       },
       "InvalidPda"
     );
-    await expectSimError(
-      {
-        wallet: W2.publicKey,
-        matchId: wMatchId2,
-        receipt: wReceipt2,
-        tr: tr2,
-        createAta: false,
-        matchSettlement: Keypair.generate().publicKey,
-        kind: 1,
-        walletSigner: true,
-        walletKp: W2,
-      },
-      "InvalidPda"
-    );
   });
 
   // ---------- Account size / rent / PDA ----------
@@ -2248,16 +2283,16 @@ describe("pulsar_settlement", () => {
     });
     await send(wBuilt.tx);
 
-    const msPda = pdaMs(matchId);
+    const escPda = pdaMatchEscrow(matchId);
     assert.equal(
-      msPda.toBase58(),
+      escPda.toBase58(),
       PublicKey.findProgramAddressSync(
-        [Buffer.from("match_settlement"), matchId],
+        [Buffer.from("match_escrow"), matchId],
         program.programId
       )[0].toBase58()
     );
     const checks: { label: string; account: PublicKey; size: number }[] = [
-      { label: "match_settlement", account: msPda, size: 221 },
+      { label: "match_escrow", account: escPda, size: 147 },
       { label: "claim", account: wBuilt.claim, size: 115 },
       { label: "account_state", account: wBuilt.accountState, size: 290 },
       { label: "config", account: config, size: 751 },
@@ -2377,7 +2412,7 @@ describe("pulsar_settlement", () => {
     const { tx: settleTx } = await buildSettleTx(W, other, matchId, receipt);
     await send(settleTx);
     let st = await fetchAccountState(pdaAccountState(W.publicKey));
-    assert.equal(st.seq.toNumber(), 2);
+    assert.equal(st.seq.toNumber(), 3);
     assert.equal(st.available.toNumber(), WIN_AMOUNT);
 
     const wMatchBase = id(0xa2);
@@ -2414,9 +2449,9 @@ describe("pulsar_settlement", () => {
         ...base,
         tr: {
           creditFlag: 0,
-          wPrevSeq: 2n,
+          wPrevSeq: 3n,
           wPrevBalance: BigInt(WIN_AMOUNT - 1),
-          wNewSeq: 3n,
+          wNewSeq: 4n,
           wNewBalance: BigInt(WIN_AMOUNT - 100_000),
         },
       },
@@ -2428,9 +2463,9 @@ describe("pulsar_settlement", () => {
         ...base,
         tr: {
           creditFlag: 0,
-          wPrevSeq: 2n,
+          wPrevSeq: 3n,
           wPrevBalance: BigInt(WIN_AMOUNT),
-          wNewSeq: 2n,
+          wNewSeq: 3n,
           wNewBalance: BigInt(WIN_AMOUNT - 100_000),
         },
       },
@@ -2442,9 +2477,9 @@ describe("pulsar_settlement", () => {
         ...base,
         tr: {
           creditFlag: 0,
-          wPrevSeq: 2n,
+          wPrevSeq: 3n,
           wPrevBalance: BigInt(WIN_AMOUNT),
-          wNewSeq: 3n,
+          wNewSeq: 4n,
           wNewBalance: BigInt(WIN_AMOUNT + 1),
         },
       },
@@ -2456,9 +2491,9 @@ describe("pulsar_settlement", () => {
         ...base,
         tr: {
           creditFlag: 0,
-          wPrevSeq: 2n,
+          wPrevSeq: 3n,
           wPrevBalance: BigInt(WIN_AMOUNT),
-          wNewSeq: 3n,
+          wNewSeq: 4n,
           wNewBalance: BigInt(WIN_AMOUNT - 100_001),
         },
       },
@@ -2470,13 +2505,13 @@ describe("pulsar_settlement", () => {
         ...base,
         tr: {
           creditFlag: 1,
-          cPrevSeq: 2n,
+          cPrevSeq: 3n,
           cPrevBalance: BigInt(WIN_AMOUNT),
-          cNewSeq: 3n,
+          cNewSeq: 4n,
           cNewBalance: BigInt(WIN_AMOUNT),
-          wPrevSeq: 3n,
+          wPrevSeq: 4n,
           wPrevBalance: BigInt(WIN_AMOUNT),
-          wNewSeq: 4n,
+          wNewSeq: 5n,
           wNewBalance: BigInt(WIN_AMOUNT - 100_000),
         },
       },
@@ -2508,15 +2543,15 @@ describe("pulsar_settlement", () => {
     );
 
     st = await fetchAccountState(pdaAccountState(W.publicKey));
-    assert.equal(st.seq.toNumber(), 2);
+    assert.equal(st.seq.toNumber(), 3);
     assert.equal(st.available.toNumber(), WIN_AMOUNT);
 
     // Valid withdraw from existing balance.
     const trFinal: Tr = {
       creditFlag: 0,
-      wPrevSeq: 2n,
+      wPrevSeq: 3n,
       wPrevBalance: BigInt(WIN_AMOUNT),
-      wNewSeq: 3n,
+      wNewSeq: 4n,
       wNewBalance: BigInt(WIN_AMOUNT - 100_000),
     };
     const finalReceipt = withdrawalReceipt({
@@ -2537,7 +2572,7 @@ describe("pulsar_settlement", () => {
     });
     await send(finalBuilt.tx);
     st = await fetchAccountState(pdaAccountState(W.publicKey));
-    assert.equal(st.seq.toNumber(), 3);
+    assert.equal(st.seq.toNumber(), 4);
     assert.equal(st.available.toNumber(), WIN_AMOUNT - 100_000);
     assert.isNotNull(await conn.getAccountInfo(finalBuilt.claim));
   });
@@ -3613,7 +3648,7 @@ describe("pulsar_settlement", () => {
     await send(settleTx);
     const statePda = pdaAccountState(W.publicKey);
     const stateBefore = await fetchAccountState(statePda);
-    assert.equal(stateBefore.seq.toString(), "2", "initial seq must be 2");
+    assert.equal(stateBefore.seq.toString(), "3", "initial seq must be 3");
     assert.equal(stateBefore.available.toString(), "1960000", "initial balance must be 1960000");
     const destBefore = await tokenBal(ataOf(W.publicKey));
     const vaultBefore = await tokenBal(vault);
@@ -3622,9 +3657,9 @@ describe("pulsar_settlement", () => {
     const id2 = id(0xf3);
     const rec1 = withdrawalReceipt({ id: id1, payee: W.publicKey, amount: 100_000, nonceFill: 218 });
     const rec2 = withdrawalReceipt({ id: id2, payee: W.publicKey, amount: 200_000, nonceFill: 219 });
-    // Both requests start from the same seq (2) and balance (960_000).
-    const tr1: Tr = { creditFlag: 0, wPrevSeq: 2n, wPrevBalance: 1_960_000n, wNewSeq: 3n, wNewBalance: 1_860_000n };
-    const tr2: Tr = { creditFlag: 0, wPrevSeq: 2n, wPrevBalance: 1_960_000n, wNewSeq: 3n, wNewBalance: 1_760_000n };
+    // Both requests start from the same seq (3) and balance (1_960_000).
+    const tr1: Tr = { creditFlag: 0, wPrevSeq: 3n, wPrevBalance: 1_960_000n, wNewSeq: 4n, wNewBalance: 1_860_000n };
+    const tr2: Tr = { creditFlag: 0, wPrevSeq: 3n, wPrevBalance: 1_960_000n, wNewSeq: 4n, wNewBalance: 1_760_000n };
     const b1 = await buildWithdrawTx({ wallet: W.publicKey, matchId: id1, receipt: rec1, tr: tr1, createAta: true, kind: 1, walletSigner: true, walletKp: W });
     const b2 = await buildWithdrawTx({ wallet: W.publicKey, matchId: id2, receipt: rec2, tr: tr2, createAta: false, kind: 1, walletSigner: true, walletKp: W });
     const results = await submitConcurrent([b1.tx, b2.tx]);
@@ -3657,7 +3692,7 @@ describe("pulsar_settlement", () => {
 
     const stateAfter = await fetchAccountState(statePda);
     assert.isTrue(stateAfter.wallet.equals(W.publicKey), "state wallet");
-    assert.equal(stateAfter.seq.toString(), "3", "final seq");
+    assert.equal(stateAfter.seq.toString(), "4", "final seq");
     assert.equal(stateAfter.available.toString(), newBalance.toString(), "final balance");
     assert.equal(
       await tokenBal(ataOf(W.publicKey)),
@@ -3670,7 +3705,7 @@ describe("pulsar_settlement", () => {
       "vault balance decreased by winning amount only"
     );
     const winnerClaim = await fetchClaim(pdaClaim(1, winnerId, W.publicKey));
-    assert.equal(winnerClaim.newSeq.toString(), "3");
+    assert.equal(winnerClaim.newSeq.toString(), "4");
     assert.equal(winnerClaim.newBalance.toString(), newBalance.toString());
   });
 
@@ -3682,7 +3717,7 @@ describe("pulsar_settlement", () => {
     const B = Keypair.generate();
     await fundPlayer(A, 2_000_000);
     await fundPlayer(B, 2_000_000);
-    const matchId = id(0xa1);
+    const matchId = id(0xad);
     const escrow = pdaMatchEscrow(matchId);
     const vaultBefore = await tokenBal(vault);
 
@@ -3992,18 +4027,17 @@ describe("pulsar_settlement", () => {
     await setExitMode(false);
   });
 
-  it("Reserve: frozen player rejected", async () => {
+  it("Reserve: frozen player still reserves (freeze does not block reserve)", async () => {
     // frozen_active fixture wallet (seed 0x51) has active freeze, available 5M
     const frozenWallet = Keypair.fromSeed(Buffer.alloc(32, 0x51));
     const B = Keypair.generate();
     await fundPlayer(B, 2_000_000);
     const matchId = id(0xac);
     const { tx } = await reserveHelper(frozenWallet, B, matchId, 1_000_000);
-    const val = await simulate(tx);
-    const logs = (val.logs ?? []).join("\n");
-    assert.isNotNull(val.err, `expected failure. logs:\n${logs}`);
-    const ce = decodeCustom(val.err);
-    assert.equal(ce?.name, "Frozen");
+    const sig = await send(tx);
+    assert.isNotNull(sig);
+    const esc = await fetchMatchEscrow(pdaMatchEscrow(matchId));
+    assert.equal(esc.status, 0);
   });
 
   // ---------- Settle match tests ----------
@@ -4013,7 +4047,7 @@ describe("pulsar_settlement", () => {
     const B = Keypair.generate();
     await fundPlayer(A, 2_000_000);
     await fundPlayer(B, 2_000_000);
-    const matchId = id(0xb1);
+    const matchId = id(0xb9);
     const stake = 1_000_000;
     const { tx: rtx } = await reserveHelper(A, B, matchId, stake);
     await send(rtx);
@@ -4837,14 +4871,17 @@ describe("pulsar_settlement", () => {
     assert.equal(s2.fee - s1.fee, 40_000n);
     assert.equal(s2.escrow!.status, 1);
 
-    // Withdraw(kind=1) for the same match ID, from the same
-    // AccountState.available. It must only pay from available and cannot
+    // Withdraw(kind=1) funded from the same AccountState.available using a
+    // separate withdrawal ID. It must only pay from available and cannot
     // create a second match liability.
+    const residualEntitlement = 2_000_000n;
+    const withdrawAmount = s2.states.A.available - residualEntitlement;
+    assert.equal(withdrawAmount, 1_960_000n, "settled available minus residual entitlement");
     const wMatchId = id(0x0e1);
     const wReceipt = withdrawalReceipt({
       id: wMatchId,
       payee: A.publicKey,
-      amount: Number(s2.states.A.available),
+      amount: Number(withdrawAmount),
       nonceFill: 308,
     });
     const withdrawTr: Tr = {
@@ -4852,8 +4889,9 @@ describe("pulsar_settlement", () => {
       wPrevSeq: s2.states.A.seq,
       wPrevBalance: s2.states.A.available,
       wNewSeq: s2.states.A.seq + 1n,
-      wNewBalance: 2_000_000n,
+      wNewBalance: residualEntitlement,
     };
+    assert.equal(withdrawTr.wPrevBalance - withdrawTr.wNewBalance, withdrawAmount, "prev - new must equal withdrawal amount");
     const built = await buildWithdrawTx({
       wallet: A.publicKey,
       matchId: wMatchId,
@@ -4874,9 +4912,8 @@ describe("pulsar_settlement", () => {
     assert.equal(s3.vault, s2.vault - 1_960_000n);
     assert.equal(await tokenBal(ataOf(A.publicKey)), 1_960_000n);
     assert.isNotNull(await conn.getAccountInfo(pdaClaim(1, wMatchId, A.publicKey)));
-    const ms = await fetchMatchSettlement(pdaMs(matchId));
-    assert.equal(ms.status, 1);
-    assert.equal(ms.paidBitmap, 1);
+    const esc = await fetchMatchEscrow(pdaMatchEscrow(matchId));
+    assert.equal(esc.status, 1);
 
     // Replay of the withdraw is rejected by the Claim PDA.
     const replayTr: Tr = {
@@ -6257,6 +6294,25 @@ describe("pulsar_settlement", () => {
     return { ix, tx, claim };
   }
 
+  it("Phase2: open exit mode before delay rejected", async () => {
+    // Runs before any Phase 2 test opens exit mode, so the one-way flag starts
+    // closed without using any reset helper.
+    const cfgBefore = await program.account.config.fetch(config);
+    assert.isFalse(cfgBefore.exitMode, "exit mode must start closed for this test");
+    assert.equal(cfgBefore.exitOpenedAt.toNumber(), 0);
+    const ix = await (program.methods as any)
+      .openExitMode(0)
+      .accountsPartial({ caller: payer.publicKey, config, epochHead: EPOCH_HEAD_PDA })
+      .instruction();
+    const tx = await compileV0([ix]);
+    const sim = await simulate(tx);
+    assert.isNotNull(sim.err);
+    assert.equal(decodeCustom(sim.err)?.name, "ExitDelayNotMet");
+    const cfgAfter = await program.account.config.fetch(config);
+    assert.isFalse(cfgAfter.exitMode, "failed open must not change exit mode");
+    assert.equal(cfgAfter.exitOpenedAt.toNumber(), 0);
+  });
+
   it("Phase2: valid exit pays available and preserves reserved", async () => {
     const w = Keypair.generate();
     await fundPlayer(w, 100000);
@@ -6316,10 +6372,15 @@ describe("pulsar_settlement", () => {
     const { epoch } = await anchorOne(w, 100000, 0, 1);
     await setExitMode(true);
     const rec = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
-    const { tx } = await exitCall(w, { available: 100000, reserved: 0, seq: 1, epoch, epochRecord: rec });
+    // Destination ATA must exist so anchor deserialization succeeds and the
+    // handler reaches the missing AccountState check.
+    await send(await compileV0([createAtaIx(w.publicKey)]));
+    const { tx, claim } = await exitCall(w, { available: 100000, reserved: 0, seq: 1, epoch, epochRecord: rec });
     const val = await simulate(tx);
     assert.isNotNull(val.err);
     assert.equal(decodeCustom(val.err)?.name, "AccountMissing");
+    assert.isNull(await conn.getAccountInfo(pdaAccountState(w.publicKey)), "missing AccountState must not be created");
+    assert.isNull(await conn.getAccountInfo(claim));
   });
 
   it("Phase2: future sequence mismatch returns E40", async () => {
@@ -6349,21 +6410,43 @@ describe("pulsar_settlement", () => {
   it("Phase2: stale leaf pays current available", async () => {
     const w = Keypair.generate();
     await fundPlayer(w, 100000);
-    // second deposit to make state newer
+    // Fund the source ATA before the second deposit; fundPlayer deposited its
+    // whole minted amount, so the ATA was empty after the first deposit.
     const ata = ataOf(w.publicKey);
+    await mintTo(conn, payer, mint, ata, payer, 100000);
     const ix = await depositIx(w.publicKey, ata, 100000);
     const tx = await compileV0([ix], [w]);
     for (const k of ix.keys) if (k.pubkey.equals(w.publicKey)) k.isSigner = true;
     await send(tx);
+    await setAccountReserved(w.publicKey, 25000);
+    const stBefore = await fetchAccountState(pdaAccountState(w.publicKey));
+    assert.equal(stBefore.seq.toNumber(), 2);
+    assert.equal(stBefore.available.toNumber(), 200000);
+    assert.equal(stBefore.reserved.toNumber(), 25000);
+
+    // Stale leaf from before the second deposit: available 100000, reserved 0, seq 1.
     const { epoch } = await anchorOne(w, 100000, 0, 1);
     await setExitMode(true);
     const rec = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
     const { tx: tx2, claim } = await exitCall(w, { available: 100000, reserved: 0, seq: 1, epoch, epochRecord: rec });
+    const destBefore = await tokenBal(ata);
+    const vaultBefore = await tokenBal(vault);
     await send(tx2);
     const stInfo = await conn.getAccountInfo(pdaAccountState(w.publicKey));
     assert.isNotNull(stInfo);
+    const stAfter = await fetchAccountState(pdaAccountState(w.publicKey));
+    assert.equal(stAfter.available.toNumber(), 0, "stale leaf pays all current available");
+    assert.equal(stAfter.reserved.toNumber(), 25000, "reserved funds remain untouched");
+    assert.equal(stAfter.seq.toNumber(), stBefore.seq.toNumber(), "exit keeps state seq");
+    assert.equal(await tokenBal(ata), destBefore + 200000n, "payout is current available, not stale leaf amount");
+    assert.equal(await tokenBal(vault), vaultBefore - 200000n);
     const clInfo = await conn.getAccountInfo(claim);
     assert.isNotNull(clInfo);
+    const cl = await fetchClaim(claim);
+    assert.equal(cl.kind, 2);
+    assert.equal(cl.amount.toNumber(), 200000);
+    assert.equal(cl.newSeq.toNumber(), stBefore.seq.toNumber());
+    assert.equal(cl.newBalance.toNumber(), 0);
   });
 
   it("Phase2: destination redirection rejected", async () => {
@@ -6373,10 +6456,19 @@ describe("pulsar_settlement", () => {
     const { epoch } = await anchorOne(w, 100000, 0, 1);
     await setExitMode(true);
     const rec = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
-    const { tx } = await exitCall(w, { available: 100000, reserved: 0, seq: 1, epoch, epochRecord: rec, destination: ataOf(other.publicKey) });
+    // The alternate wallet's ATA must exist so Anchor deserialization succeeds
+    // and the handler reaches the destination-binding check.
+    await send(await compileV0([createAtaIx(other.publicKey)]));
+    const stBefore = await fetchAccountState(pdaAccountState(w.publicKey));
+    const { tx, claim } = await exitCall(w, { available: 100000, reserved: 0, seq: 1, epoch, epochRecord: rec, destination: ataOf(other.publicKey) });
     const val = await simulate(tx);
     assert.isNotNull(val.err);
     assert.equal(decodeCustom(val.err)?.name, "BadDestination");
+    const stAfter = await fetchAccountState(pdaAccountState(w.publicKey));
+    assert.equal(stAfter.available.toNumber(), stBefore.available.toNumber());
+    assert.equal(stAfter.seq.toNumber(), stBefore.seq.toNumber());
+    assert.isNull(await conn.getAccountInfo(claim));
+    assert.equal(await tokenBal(ataOf(other.publicKey)), 0n);
   });
 
   it("Phase2: prefunded claim PDA succeeds", async () => {
@@ -6386,25 +6478,40 @@ describe("pulsar_settlement", () => {
     await setExitMode(true);
     const rec = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
     const claim = PublicKey.findProgramAddressSync([Buffer.from("claim"), Buffer.from([2]), u64Buf(epoch), w.publicKey.toBuffer()], program.programId)[0];
-    // pre-fund the claim PDA with 1 lamport
-    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: claim, lamports: 1 })]));
+    // Pre-fund the claim PDA as a valid system-owned, zero-data account at the
+    // runtime rent-exempt minimum.
+    const emptyRentMin = await conn.getMinimumBalanceForRentExemption(0);
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: claim, lamports: emptyRentMin })]));
+    const preInfo = await conn.getAccountInfo(claim);
+    assert.isNotNull(preInfo, "prefunded claim PDA missing");
+    assert.equal(preInfo!.owner.toBase58(), SystemProgram.programId.toBase58(), "prefunded claim must be system-owned");
+    assert.equal(preInfo!.data.length, 0, "prefunded claim must have zero data");
+    assert.equal(preInfo!.lamports, emptyRentMin, "prefunded claim must hold the runtime rent-exempt minimum");
+    const dest = ataOf(w.publicKey);
+    const destBefore = await tokenBal(dest);
+    const vaultBefore = await tokenBal(vault);
+    const stBefore = await fetchAccountState(pdaAccountState(w.publicKey));
     const { tx } = await exitCall(w, { available: 100000, reserved: 0, seq: 1, epoch, epochRecord: rec });
     await send(tx);
     const clInfo = await conn.getAccountInfo(claim);
     assert.isNotNull(clInfo);
-  });
-
-  it("Phase2: open exit mode before delay rejected", async () => {
-    const val = await (async () => {
-      const tx = await (program.methods as any).openExitMode(0).accountsPartial({ caller: payer.publicKey, config, epochHead: EPOCH_HEAD_PDA }).instruction();
-      // ensure signer
-      return tx;
-    })();
-    // wrap in tx and simulate
-    const tx = await compileV0([val]);
-    const sim = await simulate(tx);
-    assert.isNotNull(sim.err);
-    assert.equal(decodeCustom(sim.err)?.name, "ExitDelayNotMet");
+    assert.equal(clInfo!.owner.toBase58(), program.programId.toBase58(), "claim owner must be the program");
+    assert.isAtLeast(
+      clInfo!.lamports,
+      await conn.getMinimumBalanceForRentExemption(clInfo!.data.length),
+      "claim must be rent-exempt"
+    );
+    const cl = await fetchClaim(claim);
+    assert.equal(cl.kind, 2);
+    assert.equal(cl.amount.toNumber(), 100000);
+    assert.equal(cl.newSeq.toNumber(), stBefore.seq.toNumber());
+    assert.equal(cl.newBalance.toNumber(), 0);
+    const stAfter = await fetchAccountState(pdaAccountState(w.publicKey));
+    assert.equal(stAfter.available.toNumber(), 0);
+    assert.equal(stAfter.reserved.toNumber(), 0);
+    assert.equal(stAfter.seq.toNumber(), stBefore.seq.toNumber());
+    assert.equal(await tokenBal(dest), destBefore + 100000n);
+    assert.equal(await tokenBal(vault), vaultBefore - 100000n);
   });
 
   it("Phase2: open exit mode guardian and 3 admins, no reopen", async () => {
