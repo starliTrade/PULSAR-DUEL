@@ -289,7 +289,7 @@ console.log("generated fixtures");
 const challengePlayerA = Keypair.fromSeed(Buffer.alloc(32, 0xa1));
 const challengePlayerB = Keypair.fromSeed(Buffer.alloc(32, 0xa2));
 const CHALLENGE_STAKE = 1_000_000;
-let challengeMatchId = Buffer.alloc(32, 0xc1);
+let challengeMatchId = Buffer.alloc(32, 0xd0);
 
 function challengeAccountStateData(wallet, reserved, available) {
   const disc = sha256Discriminator("AccountState");
@@ -371,7 +371,7 @@ writeJson(path.join(__dirname, "unit5_challenge_as_a.json"), challengeAsA, chall
 writeJson(path.join(__dirname, "unit5_challenge_as_b.json"), challengeAsB, challengeAccountStateData(challengePlayerB.publicKey, CHALLENGE_STAKE, 4_000_000), PROGRAM_ID);
 
 // Open-window cancellation: disputed 0, deadline far future.
-challengeMatchId = Buffer.alloc(32, 0xc2);
+challengeMatchId = Buffer.alloc(32, 0xde);
 {
   const { pda, buf } = challengeEscrowData(0, CHALLENGE_STAKE, CHALLENGE_STAKE, 0, 0);
   writeJson(path.join(__dirname, "unit5_challenge_open_escrow.json"), pda, buf, PROGRAM_ID);
@@ -382,7 +382,7 @@ challengeMatchId = Buffer.alloc(32, 0xc2);
 }
 
 // Window-closed cancellation: disputed 0, deadline in the past.
-challengeMatchId = Buffer.alloc(32, 0xc3);
+challengeMatchId = Buffer.alloc(32, 0xdf);
 {
   const { pda, buf } = challengeEscrowData(0, CHALLENGE_STAKE, CHALLENGE_STAKE, 0, 0);
   writeJson(path.join(__dirname, "unit5_challenge_closed_escrow.json"), pda, buf, PROGRAM_ID);
@@ -393,7 +393,7 @@ challengeMatchId = Buffer.alloc(32, 0xc3);
 }
 
 // Disputed cancellation: disputed 1, deadline far future.
-challengeMatchId = Buffer.alloc(32, 0xc4);
+challengeMatchId = Buffer.alloc(32, 0xe0);
 {
   const { pda, buf } = challengeEscrowData(0, CHALLENGE_STAKE, CHALLENGE_STAKE, 0, 0);
   writeJson(path.join(__dirname, "unit5_challenge_disputed_escrow.json"), pda, buf, PROGRAM_ID);
@@ -404,7 +404,7 @@ challengeMatchId = Buffer.alloc(32, 0xc4);
 }
 
 // Settled match: status 1, reserved released.
-challengeMatchId = Buffer.alloc(32, 0xc5);
+challengeMatchId = Buffer.alloc(32, 0xf0);
 {
   const { pda, buf } = challengeEscrowData(1, 0, 0, 0, 1);
   writeJson(path.join(__dirname, "unit5_challenge_settled_escrow.json"), pda, buf, PROGRAM_ID);

@@ -34,11 +34,11 @@ describe("challenge_lifecycle", () => {
   let programData: PublicKey;
 
   const STAKE = 1_000_000;
-  const oldMatchId = Buffer.alloc(32, 0xc1);
-  const openMatchId = Buffer.alloc(32, 0xc2);
-  const closedMatchId = Buffer.alloc(32, 0xc3);
-  const disputedMatchId = Buffer.alloc(32, 0xc4);
-  const settledMatchId = Buffer.alloc(32, 0xc5);
+  const oldMatchId = Buffer.alloc(32, 0xd0);
+  const openMatchId = Buffer.alloc(32, 0xde);
+  const closedMatchId = Buffer.alloc(32, 0xdf);
+  const disputedMatchId = Buffer.alloc(32, 0xe0);
+  const settledMatchId = Buffer.alloc(32, 0xf0);
   const playerA = Keypair.fromSeed(Buffer.alloc(32, 0xa1));
   const playerB = Keypair.fromSeed(Buffer.alloc(32, 0xa2));
 
