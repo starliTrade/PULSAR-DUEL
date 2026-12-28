@@ -284,6 +284,137 @@ writeFreezeFixture("unit4_fs_total_overflow.json", 0x6b, {
 });
 
 console.log("generated fixtures");
-console.log("active wallet:", activeWallet.publicKey.toBase58());
-console.log("expired wallet:", expiredWallet.publicKey.toBase58());
-console.log("bad version match PDA:", msPda.toBase58());
+
+// ---------- Unit 5 challenge lifecycle fixtures ----------
+const challengePlayerA = Keypair.fromSeed(Buffer.alloc(32, 0xa1));
+const challengePlayerB = Keypair.fromSeed(Buffer.alloc(32, 0xa2));
+const CHALLENGE_STAKE = 1_000_000;
+let challengeMatchId = Buffer.alloc(32, 0xc1);
+
+function challengeAccountStateData(wallet, reserved, available) {
+  const disc = sha256Discriminator("AccountState");
+  const buf = Buffer.alloc(290);
+  let o = 0;
+  disc.copy(buf, o); o += 8;
+  buf.writeUInt8(2, o); o += 1; // version
+  const [pda, bump] = PublicKey.findProgramAddressSync([Buffer.from("account"), wallet.toBuffer()], PROGRAM_ID);
+  buf.writeUInt8(bump, o); o += 1; // bump
+  wallet.toBuffer().copy(buf, o); o += 32;
+  u64(buf, o, 1); o += 8; // seq
+  u64(buf, o, available); o += 8; // available
+  u64(buf, o, reserved); o += 8; // reserved
+  buf.writeUInt8(0, o); o += 1; // freeze_kind
+  buf.writeUInt8(0, o); o += 1; // reason_code
+  Buffer.alloc(32).copy(buf, o); o += 32; // frozen_by
+  Buffer.alloc(32).copy(buf, o); o += 32; // evidence_hash
+  u64(buf, o, 0); o += 8; // applied_slot
+  i64(buf, o, 0); o += 8; // applied_at
+  i64(buf, o, 0); o += 8; // frozen_until
+  i64(buf, o, 0); o += 8; // order_end
+  Buffer.alloc(32).copy(buf, o); o += 32; // basis_doc_hash
+  buf.writeUInt16LE(0, o); o += 2; // r5_market
+  Buffer.alloc(32).copy(buf, o); o += 32; // dispute_id
+  i64(buf, o, 0); o += 8; // last_freeze_end
+  Buffer.alloc(32).copy(buf, o); o += 32; // last_risk_freeze_by
+  i64(buf, o, 0); o += 8; // risk_window_start
+  u64(buf, o, 0); o += 8; // risk_total_secs
+  buf.writeUInt32LE(0, o); o += 4; // risk_freeze_count
+  if (o !== 290) throw new Error(`challenge AccountState size ${o}`);
+  return buf;
+}
+
+function challengeEscrowData(status, reservedA, reservedB, createdAt, closedAt) {
+  const [escrowPda, bump] = PublicKey.findProgramAddressSync([Buffer.from("match_escrow"), challengeMatchId], PROGRAM_ID);
+  const buf = Buffer.alloc(8 + 139);
+  sha256Discriminator("MatchEscrow").copy(buf, 0);
+  let o = 8;
+  buf.writeUInt8(1, o); o += 1; // version
+  buf.writeUInt8(bump, o); o += 1; // bump
+  challengeMatchId.copy(buf, o); o += 32;
+  challengePlayerA.publicKey.toBuffer().copy(buf, o); o += 32;
+  challengePlayerB.publicKey.toBuffer().copy(buf, o); o += 32;
+  u64(buf, o, CHALLENGE_STAKE); o += 8; // stake
+  buf.writeUInt8(status, o); o += 1; // status
+  u64(buf, o, reservedA); o += 8; // reserved_a
+  u64(buf, o, reservedB); o += 8; // reserved_b
+  i64(buf, o, createdAt); o += 8; // created_at
+  i64(buf, o, closedAt); o += 8; // closed_at
+  if (o !== 8 + 139) throw new Error(`challenge MatchEscrow size ${o}`);
+  return { pda: escrowPda, bump, buf };
+}
+
+function challengeCancelData(disputed, challengeDeadline, requester) {
+  const [cancelPda, bump] = PublicKey.findProgramAddressSync([Buffer.from("match_cancel"), challengeMatchId], PROGRAM_ID);
+  const buf = Buffer.alloc(8 + 83);
+  sha256Discriminator("MatchCancellation").copy(buf, 0);
+  let o = 8;
+  buf.writeUInt8(1, o); o += 1; // version
+  buf.writeUInt8(bump, o); o += 1; // bump
+  challengeMatchId.copy(buf, o); o += 32;
+  (requester ?? challengePlayerA.publicKey).toBuffer().copy(buf, o); o += 32;
+  i64(buf, o, 1); o += 8; // requested_at
+  i64(buf, o, challengeDeadline); o += 8; // challenge_deadline
+  buf.writeUInt8(disputed, o); o += 1; // disputed
+  if (o !== 8 + 83) throw new Error(`challenge MatchCancellation size ${o}`);
+  return { pda: cancelPda, bump, buf };
+}
+
+const challengeAsA = PublicKey.findProgramAddressSync([Buffer.from("account"), challengePlayerA.publicKey.toBuffer()], PROGRAM_ID)[0];
+const challengeAsB = PublicKey.findProgramAddressSync([Buffer.from("account"), challengePlayerB.publicKey.toBuffer()], PROGRAM_ID)[0];
+
+// Old match: created_at 0, status 0, reserved stakes.
+{
+  const { pda, buf } = challengeEscrowData(0, CHALLENGE_STAKE, CHALLENGE_STAKE, 0, 0);
+  writeJson(path.join(__dirname, "unit5_challenge_old_match.json"), pda, buf, PROGRAM_ID);
+}
+writeJson(path.join(__dirname, "unit5_challenge_as_a.json"), challengeAsA, challengeAccountStateData(challengePlayerA.publicKey, CHALLENGE_STAKE, 4_000_000), PROGRAM_ID);
+writeJson(path.join(__dirname, "unit5_challenge_as_b.json"), challengeAsB, challengeAccountStateData(challengePlayerB.publicKey, CHALLENGE_STAKE, 4_000_000), PROGRAM_ID);
+
+// Open-window cancellation: disputed 0, deadline far future.
+challengeMatchId = Buffer.alloc(32, 0xc2);
+{
+  const { pda, buf } = challengeEscrowData(0, CHALLENGE_STAKE, CHALLENGE_STAKE, 0, 0);
+  writeJson(path.join(__dirname, "unit5_challenge_open_escrow.json"), pda, buf, PROGRAM_ID);
+}
+{
+  const { pda, buf } = challengeCancelData(0, 4102444800, challengePlayerA.publicKey);
+  writeJson(path.join(__dirname, "unit5_challenge_open_cancel.json"), pda, buf, PROGRAM_ID);
+}
+
+// Window-closed cancellation: disputed 0, deadline in the past.
+challengeMatchId = Buffer.alloc(32, 0xc3);
+{
+  const { pda, buf } = challengeEscrowData(0, CHALLENGE_STAKE, CHALLENGE_STAKE, 0, 0);
+  writeJson(path.join(__dirname, "unit5_challenge_closed_escrow.json"), pda, buf, PROGRAM_ID);
+}
+{
+  const { pda, buf } = challengeCancelData(0, 1, challengePlayerA.publicKey);
+  writeJson(path.join(__dirname, "unit5_challenge_closed_cancel.json"), pda, buf, PROGRAM_ID);
+}
+
+// Disputed cancellation: disputed 1, deadline far future.
+challengeMatchId = Buffer.alloc(32, 0xc4);
+{
+  const { pda, buf } = challengeEscrowData(0, CHALLENGE_STAKE, CHALLENGE_STAKE, 0, 0);
+  writeJson(path.join(__dirname, "unit5_challenge_disputed_escrow.json"), pda, buf, PROGRAM_ID);
+}
+{
+  const { pda, buf } = challengeCancelData(1, 4102444800, challengePlayerA.publicKey);
+  writeJson(path.join(__dirname, "unit5_challenge_disputed_cancel.json"), pda, buf, PROGRAM_ID);
+}
+
+// Settled match: status 1, reserved released.
+challengeMatchId = Buffer.alloc(32, 0xc5);
+{
+  const { pda, buf } = challengeEscrowData(1, 0, 0, 0, 1);
+  writeJson(path.join(__dirname, "unit5_challenge_settled_escrow.json"), pda, buf, PROGRAM_ID);
+}
+{
+  const { pda, buf } = challengeCancelData(0, 4102444800, challengePlayerA.publicKey);
+  writeJson(path.join(__dirname, "unit5_challenge_settled_cancel.json"), pda, buf, PROGRAM_ID);
+}
+
+console.log("challenge player A:", challengePlayerA.publicKey.toBase58());
+console.log("challenge player B:", challengePlayerB.publicKey.toBase58());
+console.log("challenge match id:", challengeMatchId.toString("hex"));
+
