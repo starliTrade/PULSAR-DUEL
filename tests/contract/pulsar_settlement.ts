@@ -3972,7 +3972,7 @@ describe("pulsar_settlement", () => {
     }
     assert.match(
       rejection,
-      /signature verification failure/i,
+      /signature verification failure|SignatureFailure/i,
       `missing player B signer must be rejected, got: ${rejection}`
     );
   });
