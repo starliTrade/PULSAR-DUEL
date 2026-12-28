@@ -9,6 +9,16 @@ const BPF_LOADER_UPGRADEABLE_PROGRAM_ID = new PublicKey(
   "BPFLoaderUpgradeab1e11111111111111111111111"
 );
 
+// Time-boundary note:
+// solana-test-validator does not support setting an arbitrary Unix timestamp.
+// It supports --warp-slot, which advances slots but does not provide exact
+// 24-hour / 7-day wall-clock boundary control. Bankrun/LiteSVM-style setClock
+// would allow deterministic boundary tests, but this suite uses the pinned
+// Anchor/solana-test-validator stack and preloaded JSON fixtures. Therefore the
+// boundary cases below use fixture deadlines in the past/future plus the
+// program's own timestamp checks; they do not claim exact 24h/7d boundary
+// coverage.
+
 describe("challenge_lifecycle", () => {
   const baseProvider = anchor.AnchorProvider.env();
   const provider = new anchor.AnchorProvider(
@@ -225,38 +235,6 @@ describe("challenge_lifecycle", () => {
     assert.equal(afterB.reserved, beforeB.reserved);
   });
 
-  it("5. duplicate challenge rejection", async () => {
-    const escrowPk = pdaMatchEscrow(openMatchId);
-    const cancelPk = pdaMatchCancel(openMatchId);
-    // first challenge succeeds
-    await (program.methods as any)
-      .disputeCancelMatch(Array.from(openMatchId) as any)
-      .accountsPartial({
-        payer: payer.publicKey,
-        config,
-        challenger: playerB.publicKey,
-        matchEscrow: escrowPk,
-        cancelRequest: cancelPk,
-      })
-      .signers([playerB])
-      .rpc();
-    const beforeCancel = await fetchCancel(cancelPk);
-    await expectFailure(async () => {
-      await (program.methods as any)
-        .disputeCancelMatch(Array.from(openMatchId) as any)
-        .accountsPartial({
-          payer: payer.publicKey,
-          config,
-          challenger: playerB.publicKey,
-          matchEscrow: escrowPk,
-          cancelRequest: cancelPk,
-        })
-        .signers([playerB])
-        .rpc();
-    }, "CancelDisputed");
-    const afterCancel = await fetchCancel(cancelPk);
-    assert.deepEqual(afterCancel, beforeCancel);
-  });
 
   it("8. finalization after valid challenge rejection", async () => {
     const escrowPk = pdaMatchEscrow(disputedMatchId);
@@ -491,7 +469,7 @@ describe("challenge_lifecycle", () => {
           payer: payer.publicKey,
           config,
           challenger: playerB.publicKey,
-          matchEscrow: PublicKey.default,
+          matchEscrow: pdaMatchEscrow(disputedMatchId),
           cancelRequest: cancelPk,
         })
         .signers([playerB])
@@ -505,7 +483,7 @@ describe("challenge_lifecycle", () => {
           config,
           challenger: playerB.publicKey,
           matchEscrow: escrowPk,
-          cancelRequest: PublicKey.default,
+          cancelRequest: pdaMatchCancel(disputedMatchId),
         })
         .signers([playerB])
         .rpc();
@@ -526,7 +504,7 @@ describe("challenge_lifecycle", () => {
           config,
           challenger: playerB.publicKey,
           matchEscrow: escrowPk,
-          cancelRequest: PublicKey.default,
+          cancelRequest: pdaMatchCancel(disputedMatchId),
         })
         .signers([playerB])
         .rpc();
@@ -542,4 +520,37 @@ describe("challenge_lifecycle", () => {
     assert.equal(afterEscrow.reservedA, beforeEscrow.reservedA);
     assert.equal(afterEscrow.reservedB, beforeEscrow.reservedB);
   });
+  it("5. duplicate challenge rejection", async () => {
+    const escrowPk = pdaMatchEscrow(openMatchId);
+    const cancelPk = pdaMatchCancel(openMatchId);
+    // first challenge succeeds
+    await (program.methods as any)
+      .disputeCancelMatch(Array.from(openMatchId) as any)
+      .accountsPartial({
+        payer: payer.publicKey,
+        config,
+        challenger: playerB.publicKey,
+        matchEscrow: escrowPk,
+        cancelRequest: cancelPk,
+      })
+      .signers([playerB])
+      .rpc();
+    const beforeCancel = await fetchCancel(cancelPk);
+    await expectFailure(async () => {
+      await (program.methods as any)
+        .disputeCancelMatch(Array.from(openMatchId) as any)
+        .accountsPartial({
+          payer: payer.publicKey,
+          config,
+          challenger: playerB.publicKey,
+          matchEscrow: escrowPk,
+          cancelRequest: cancelPk,
+        })
+        .signers([playerB])
+        .rpc();
+    }, "CancelDisputed");
+    const afterCancel = await fetchCancel(cancelPk);
+    assert.deepEqual(afterCancel, beforeCancel);
+  });
+
 });
