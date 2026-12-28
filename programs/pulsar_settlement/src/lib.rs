@@ -26,8 +26,8 @@ mod config_size_tests {
     use super::*;
 
     #[test]
-    fn config_v2_size_is_743() {
-        assert_eq!(Config::SIZE, 743);
+    fn config_v2_size_is_775() {
+        assert_eq!(Config::SIZE, 775);
     }
     #[test]
     fn epoch_head_size_is_106() {
@@ -50,6 +50,7 @@ pub mod pulsar_settlement {
         admin_keys: [Pubkey; 5],
         guardian: Pubkey,
         legal_reviewer: Pubkey,
+        legal_reviewer_backup: Pubkey,
         exit_delay_secs: u64,
         admin_timelock_secs: i64,
     ) -> Result<()> {
@@ -120,6 +121,10 @@ pub mod pulsar_settlement {
             ErrorCode::BadLegalReviewer
         );
         require!(
+            legal_reviewer_backup != Pubkey::default(),
+            ErrorCode::BadLegalReviewer
+        );
+        require!(
             ctx.accounts.bootstrap_authority.key() != Pubkey::default(),
             ErrorCode::BadBootstrapAuthority
         );
@@ -135,6 +140,7 @@ pub mod pulsar_settlement {
         }
         roles.push(guardian);
         roles.push(legal_reviewer);
+        roles.push(legal_reviewer_backup);
         for i in 0..roles.len() {
             for j in (i + 1)..roles.len() {
                 require!(roles[i] != roles[j], ErrorCode::RoleConflict);
@@ -166,6 +172,7 @@ pub mod pulsar_settlement {
         config.admin_keys = admin_keys;
         config.guardian = guardian;
         config.legal_reviewer = legal_reviewer;
+        config.legal_reviewer_backup = legal_reviewer_backup;
         config.paused = false;
         config.exit_mode = false;
         config.exit_opened_at = 0;
@@ -1613,6 +1620,385 @@ pub mod pulsar_settlement {
         Ok(())
     }
 
+    pub fn cancel_match_by_consent(ctx: Context<CancelMatchByConsent>) -> Result<()> {
+        let now_ts = Clock::get()?.unix_timestamp;
+        let now_slot = Clock::get()?.slot;
+        let program_id = crate::ID;
+
+        // load escrow
+        if ctx.accounts.match_escrow.to_account_info().data_is_empty() {
+            return err!(ErrorCode::AccountMissing);
+        }
+        require_keys_eq!(
+            *ctx.accounts.match_escrow.to_account_info().owner,
+            crate::ID,
+            ErrorCode::InvalidPda
+        );
+        let mut escrow = MatchEscrow::try_deserialize(
+            &mut &ctx.accounts.match_escrow.to_account_info().data.borrow()[..],
+        )?;
+        require!(escrow.version == 1, ErrorCode::BadVersion);
+        require!(escrow.match_id != [0u8; 32], ErrorCode::BadId);
+        require!(escrow.status == 0, ErrorCode::MatchStateInvalid);
+
+        // canonical MatchEscrow PDA
+        let (escrow_pda, _) =
+            Pubkey::find_program_address(&[b"match_escrow", escrow.match_id.as_slice()], &program_id);
+        require_keys_eq!(escrow_pda, ctx.accounts.match_escrow.key(), ErrorCode::InvalidPda);
+
+        // players must match signers
+        require_keys_eq!(ctx.accounts.player_a.key(), escrow.player_a, ErrorCode::WalletMismatch);
+        require_keys_eq!(ctx.accounts.player_b.key(), escrow.player_b, ErrorCode::WalletMismatch);
+
+        // account states
+        let (as_a_pda, _) = Pubkey::find_program_address(&[b"account", escrow.player_a.as_ref()], &program_id);
+        require_keys_eq!(as_a_pda, ctx.accounts.account_state_a.key(), ErrorCode::InvalidPda);
+        let (as_b_pda, _) = Pubkey::find_program_address(&[b"account", escrow.player_b.as_ref()], &program_id);
+        require_keys_eq!(as_b_pda, ctx.accounts.account_state_b.key(), ErrorCode::InvalidPda);
+
+        if ctx.accounts.account_state_a.to_account_info().data_is_empty() {
+            return err!(ErrorCode::AccountMissing);
+        }
+        if ctx.accounts.account_state_b.to_account_info().data_is_empty() {
+            return err!(ErrorCode::AccountMissing);
+        }
+        require_keys_eq!(
+            *ctx.accounts.account_state_a.to_account_info().owner,
+            crate::ID,
+            ErrorCode::InvalidPda
+        );
+        require_keys_eq!(
+            *ctx.accounts.account_state_b.to_account_info().owner,
+            crate::ID,
+            ErrorCode::InvalidPda
+        );
+        let mut st_a = AccountState::try_deserialize(
+            &mut &ctx.accounts.account_state_a.to_account_info().data.borrow()[..],
+        )?;
+        let mut st_b = AccountState::try_deserialize(
+            &mut &ctx.accounts.account_state_b.to_account_info().data.borrow()[..],
+        )?;
+        require!(st_a.version == 2, ErrorCode::BadVersion);
+        require!(st_b.version == 2, ErrorCode::BadVersion);
+        require!(st_a.wallet == escrow.player_a, ErrorCode::WalletMismatch);
+        require!(st_b.wallet == escrow.player_b, ErrorCode::WalletMismatch);
+
+        let stake = escrow.stake;
+        require!(st_a.reserved >= stake, ErrorCode::StateBalanceUnderflow);
+        require!(st_b.reserved >= stake, ErrorCode::StateBalanceUnderflow);
+
+        // freeze check (outgoing payout blocked)
+        let active_a = (st_a.freeze_kind == 1 && now_ts < st_a.frozen_until)
+            || (st_a.freeze_kind == 2 && (st_a.order_end == 0 || now_ts < st_a.order_end));
+        require!(!active_a, ErrorCode::Frozen);
+        let active_b = (st_b.freeze_kind == 1 && now_ts < st_b.frozen_until)
+            || (st_b.freeze_kind == 2 && (st_b.order_end == 0 || now_ts < st_b.order_end));
+        require!(!active_b, ErrorCode::Frozen);
+
+        // checked transitions
+        let new_reserved_a = st_a.reserved.checked_sub(stake).ok_or(ErrorCode::MathOverflow)?;
+        let new_available_a = st_a.available.checked_add(stake).ok_or(ErrorCode::MathOverflow)?;
+        let new_seq_a = st_a.seq.checked_add(1).ok_or(ErrorCode::MathOverflow)?;
+        let new_reserved_b = st_b.reserved.checked_sub(stake).ok_or(ErrorCode::MathOverflow)?;
+        let new_available_b = st_b.available.checked_add(stake).ok_or(ErrorCode::MathOverflow)?;
+        let new_seq_b = st_b.seq.checked_add(1).ok_or(ErrorCode::MathOverflow)?;
+
+        st_a.reserved = new_reserved_a;
+        st_a.available = new_available_a;
+        st_a.seq = new_seq_a;
+        write_account(&ctx.accounts.account_state_a, AccountState::DISCRIMINATOR, &st_a)?;
+
+        st_b.reserved = new_reserved_b;
+        st_b.available = new_available_b;
+        st_b.seq = new_seq_b;
+        write_account(&ctx.accounts.account_state_b, AccountState::DISCRIMINATOR, &st_b)?;
+
+        escrow.status = 2;
+        escrow.reserved_a = 0;
+        escrow.reserved_b = 0;
+        escrow.closed_at = now_ts;
+        write_account(&ctx.accounts.match_escrow, MatchEscrow::DISCRIMINATOR, &escrow)?;
+
+        let clock = Clock::get()?;
+        emit!(MatchCancelled {
+            match_id: escrow.match_id,
+            player_a: escrow.player_a,
+            player_b: escrow.player_b,
+            stake,
+            slot: clock.slot,
+            ts: clock.unix_timestamp,
+        });
+
+        Ok(())
+    }
+
+    pub fn request_cancel_match(ctx: Context<RequestCancelMatch>, match_id: [u8; 32]) -> Result<()> {
+        let now_ts = Clock::get()?.unix_timestamp;
+        let now_slot = Clock::get()?.slot;
+
+        let (escrow_pda, _) = Pubkey::find_program_address(&[b"match_escrow", match_id.as_slice()], &crate::ID);
+        require_keys_eq!(escrow_pda, ctx.accounts.match_escrow.key(), ErrorCode::InvalidPda);
+
+        if ctx.accounts.match_escrow.to_account_info().data_is_empty() {
+            return err!(ErrorCode::AccountMissing);
+        }
+        require_keys_eq!(
+            *ctx.accounts.match_escrow.to_account_info().owner,
+            crate::ID,
+            ErrorCode::InvalidPda
+        );
+        let escrow = MatchEscrow::try_deserialize(
+            &mut &ctx.accounts.match_escrow.to_account_info().data.borrow()[..],
+        )?;
+        require!(escrow.version == 1, ErrorCode::BadVersion);
+        require!(escrow.match_id == match_id, ErrorCode::MatchSettlementMismatch);
+        require!(escrow.status == 0, ErrorCode::MatchStateInvalid);
+        require!(match_id != [0u8; 32], ErrorCode::BadId);
+
+        // minimum match age: 24 hours
+        require!(
+            now_ts - escrow.created_at >= 86400,
+            ErrorCode::CancelNotEligible
+        );
+
+        // requester must be a participant
+        let requester = ctx.accounts.requester.key();
+        require!(
+            requester == escrow.player_a || requester == escrow.player_b,
+            ErrorCode::WalletMismatch
+        );
+
+        // cancellation request PDA must not exist
+        require!(
+            ctx.accounts.cancel_request.to_account_info().data_is_empty(),
+            ErrorCode::CancelRequestExists
+        );
+
+        let (pda, bump) = Pubkey::find_program_address(
+            &[b"match_cancel", match_id.as_slice()],
+            &crate::ID,
+        );
+        require_keys_eq!(pda, ctx.accounts.cancel_request.key(), ErrorCode::InvalidPda);
+
+        create_pda(
+            &ctx.accounts.payer,
+            &ctx.accounts.cancel_request,
+            8 + MatchCancellation::SIZE,
+            &[b"match_cancel", match_id.as_slice()],
+            bump,
+            &ctx.accounts.system_program,
+        )?;
+
+        let challenge_deadline = now_ts.checked_add(604800).ok_or(ErrorCode::MathOverflow)?;
+        let req = MatchCancellation {
+            version: 1,
+            bump,
+            match_id,
+            requester,
+            requested_at: now_ts,
+            challenge_deadline,
+            disputed: 0,
+        };
+        write_account(&ctx.accounts.cancel_request, MatchCancellation::DISCRIMINATOR, &req)?;
+
+        let clock = Clock::get()?;
+        emit!(CancelRequested {
+            match_id,
+            requester,
+            challenge_deadline,
+            slot: clock.slot,
+            ts: clock.unix_timestamp,
+        });
+
+        Ok(())
+    }
+
+    pub fn dispute_cancel_match(ctx: Context<DisputeCancelMatch>, match_id: [u8; 32]) -> Result<()> {
+        let now_ts = Clock::get()?.unix_timestamp;
+
+        let (escrow_pda, _) = Pubkey::find_program_address(&[b"match_escrow", match_id.as_slice()], &crate::ID);
+        require_keys_eq!(escrow_pda, ctx.accounts.match_escrow.key(), ErrorCode::InvalidPda);
+
+        if ctx.accounts.match_escrow.to_account_info().data_is_empty() {
+            return err!(ErrorCode::AccountMissing);
+        }
+        require_keys_eq!(
+            *ctx.accounts.match_escrow.to_account_info().owner,
+            crate::ID,
+            ErrorCode::InvalidPda
+        );
+
+        let (cancel_pda, _) = Pubkey::find_program_address(&[b"match_cancel", match_id.as_slice()], &crate::ID);
+        require_keys_eq!(cancel_pda, ctx.accounts.cancel_request.key(), ErrorCode::InvalidPda);
+        let escrow = MatchEscrow::try_deserialize(
+            &mut &ctx.accounts.match_escrow.to_account_info().data.borrow()[..],
+        )?;
+        require!(escrow.version == 1, ErrorCode::BadVersion);
+        require!(escrow.match_id == match_id, ErrorCode::MatchSettlementMismatch);
+        require!(escrow.status == 0, ErrorCode::MatchStateInvalid);
+
+        if ctx.accounts.cancel_request.to_account_info().data_is_empty() {
+            return err!(ErrorCode::CancelRequestMissing);
+        }
+        require_keys_eq!(
+            *ctx.accounts.cancel_request.to_account_info().owner,
+            crate::ID,
+            ErrorCode::InvalidPda
+        );
+        let mut req = MatchCancellation::try_deserialize(
+            &mut &ctx.accounts.cancel_request.to_account_info().data.borrow()[..],
+        )?;
+        require!(req.version == 1, ErrorCode::BadVersion);
+        require!(req.match_id == match_id, ErrorCode::MatchSettlementMismatch);
+        require!(req.disputed == 0, ErrorCode::CancelDisputed);
+        require!(now_ts < req.challenge_deadline, ErrorCode::CancelWindowActive);
+
+        let challenger = ctx.accounts.challenger.key();
+        // must be the other participant
+        let other = if req.requester == escrow.player_a {
+            escrow.player_b
+        } else if req.requester == escrow.player_b {
+            escrow.player_a
+        } else {
+            return err!(ErrorCode::CancelChallengerMismatch);
+        };
+        require_keys_eq!(challenger, other, ErrorCode::CancelChallengerMismatch);
+
+        req.disputed = 1;
+        write_account(&ctx.accounts.cancel_request, MatchCancellation::DISCRIMINATOR, &req)?;
+
+        let clock = Clock::get()?;
+        emit!(CancelDisputed {
+            match_id,
+            challenger,
+            slot: clock.slot,
+            ts: clock.unix_timestamp,
+        });
+
+        Ok(())
+    }
+
+    pub fn finalize_cancel_match(ctx: Context<FinalizeCancelMatch>, match_id: [u8; 32]) -> Result<()> {
+        let now_ts = Clock::get()?.unix_timestamp;
+        let program_id = crate::ID;
+
+        let (escrow_pda, _) = Pubkey::find_program_address(&[b"match_escrow", match_id.as_slice()], &crate::ID);
+        require_keys_eq!(escrow_pda, ctx.accounts.match_escrow.key(), ErrorCode::InvalidPda);
+
+        let (cancel_pda, _) = Pubkey::find_program_address(&[b"match_cancel", match_id.as_slice()], &crate::ID);
+        require_keys_eq!(cancel_pda, ctx.accounts.cancel_request.key(), ErrorCode::InvalidPda);
+
+        if ctx.accounts.match_escrow.to_account_info().data_is_empty() {
+            return err!(ErrorCode::AccountMissing);
+        }
+        require_keys_eq!(
+            *ctx.accounts.match_escrow.to_account_info().owner,
+            crate::ID,
+            ErrorCode::InvalidPda
+        );
+        let mut escrow = MatchEscrow::try_deserialize(
+            &mut &ctx.accounts.match_escrow.to_account_info().data.borrow()[..],
+        )?;
+        require!(escrow.version == 1, ErrorCode::BadVersion);
+        require!(escrow.match_id == match_id, ErrorCode::MatchSettlementMismatch);
+        require!(escrow.status == 0, ErrorCode::MatchStateInvalid);
+
+        if ctx.accounts.cancel_request.to_account_info().data_is_empty() {
+            return err!(ErrorCode::CancelRequestMissing);
+        }
+        require_keys_eq!(
+            *ctx.accounts.cancel_request.to_account_info().owner,
+            crate::ID,
+            ErrorCode::InvalidPda
+        );
+        let req = MatchCancellation::try_deserialize(
+            &mut &ctx.accounts.cancel_request.to_account_info().data.borrow()[..],
+        )?;
+        require!(req.version == 1, ErrorCode::BadVersion);
+        require!(req.match_id == match_id, ErrorCode::MatchSettlementMismatch);
+        require!(req.disputed == 0, ErrorCode::CancelDisputed);
+        require!(now_ts >= req.challenge_deadline, ErrorCode::CancelWindowActive);
+
+        // account states
+        let (as_a_pda, _) = Pubkey::find_program_address(&[b"account", escrow.player_a.as_ref()], &program_id);
+        require_keys_eq!(as_a_pda, ctx.accounts.account_state_a.key(), ErrorCode::InvalidPda);
+        let (as_b_pda, _) = Pubkey::find_program_address(&[b"account", escrow.player_b.as_ref()], &program_id);
+        require_keys_eq!(as_b_pda, ctx.accounts.account_state_b.key(), ErrorCode::InvalidPda);
+
+        if ctx.accounts.account_state_a.to_account_info().data_is_empty() {
+            return err!(ErrorCode::AccountMissing);
+        }
+        if ctx.accounts.account_state_b.to_account_info().data_is_empty() {
+            return err!(ErrorCode::AccountMissing);
+        }
+        require_keys_eq!(
+            *ctx.accounts.account_state_a.to_account_info().owner,
+            crate::ID,
+            ErrorCode::InvalidPda
+        );
+        require_keys_eq!(
+            *ctx.accounts.account_state_b.to_account_info().owner,
+            crate::ID,
+            ErrorCode::InvalidPda
+        );
+        let mut st_a = AccountState::try_deserialize(
+            &mut &ctx.accounts.account_state_a.to_account_info().data.borrow()[..],
+        )?;
+        let mut st_b = AccountState::try_deserialize(
+            &mut &ctx.accounts.account_state_b.to_account_info().data.borrow()[..],
+        )?;
+        require!(st_a.version == 2, ErrorCode::BadVersion);
+        require!(st_b.version == 2, ErrorCode::BadVersion);
+        require!(st_a.wallet == escrow.player_a, ErrorCode::WalletMismatch);
+        require!(st_b.wallet == escrow.player_b, ErrorCode::WalletMismatch);
+
+        let stake = escrow.stake;
+        require!(st_a.reserved >= stake, ErrorCode::StateBalanceUnderflow);
+        require!(st_b.reserved >= stake, ErrorCode::StateBalanceUnderflow);
+
+        let active_a = (st_a.freeze_kind == 1 && now_ts < st_a.frozen_until)
+            || (st_a.freeze_kind == 2 && (st_a.order_end == 0 || now_ts < st_a.order_end));
+        require!(!active_a, ErrorCode::Frozen);
+        let active_b = (st_b.freeze_kind == 1 && now_ts < st_b.frozen_until)
+            || (st_b.freeze_kind == 2 && (st_b.order_end == 0 || now_ts < st_b.order_end));
+        require!(!active_b, ErrorCode::Frozen);
+
+        let new_reserved_a = st_a.reserved.checked_sub(stake).ok_or(ErrorCode::MathOverflow)?;
+        let new_available_a = st_a.available.checked_add(stake).ok_or(ErrorCode::MathOverflow)?;
+        let new_seq_a = st_a.seq.checked_add(1).ok_or(ErrorCode::MathOverflow)?;
+        let new_reserved_b = st_b.reserved.checked_sub(stake).ok_or(ErrorCode::MathOverflow)?;
+        let new_available_b = st_b.available.checked_add(stake).ok_or(ErrorCode::MathOverflow)?;
+        let new_seq_b = st_b.seq.checked_add(1).ok_or(ErrorCode::MathOverflow)?;
+
+        st_a.reserved = new_reserved_a;
+        st_a.available = new_available_a;
+        st_a.seq = new_seq_a;
+        write_account(&ctx.accounts.account_state_a, AccountState::DISCRIMINATOR, &st_a)?;
+
+        st_b.reserved = new_reserved_b;
+        st_b.available = new_available_b;
+        st_b.seq = new_seq_b;
+        write_account(&ctx.accounts.account_state_b, AccountState::DISCRIMINATOR, &st_b)?;
+
+        escrow.status = 2;
+        escrow.reserved_a = 0;
+        escrow.reserved_b = 0;
+        escrow.closed_at = now_ts;
+        write_account(&ctx.accounts.match_escrow, MatchEscrow::DISCRIMINATOR, &escrow)?;
+
+        let clock = Clock::get()?;
+        emit!(MatchCancelled {
+            match_id: escrow.match_id,
+            player_a: escrow.player_a,
+            player_b: escrow.player_b,
+            stake,
+            slot: clock.slot,
+            ts: clock.unix_timestamp,
+        });
+
+        Ok(())
+    }
+
     pub fn deposit(ctx: Context<Deposit>, amount: u64) -> Result<()> {
         let config = &ctx.accounts.config;
         let wallet = ctx.accounts.wallet.key();
@@ -2717,6 +3103,82 @@ pub struct SettleMatch<'info> {
 }
 
 #[derive(Accounts)]
+pub struct CancelMatchByConsent<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// CHECK: player A wallet, must sign and match escrow
+    pub player_a: Signer<'info>,
+    /// CHECK: player B wallet, must sign and match escrow
+    pub player_b: Signer<'info>,
+    /// CHECK: account state A
+    #[account(mut)]
+    pub account_state_a: UncheckedAccount<'info>,
+    /// CHECK: account state B
+    #[account(mut)]
+    pub account_state_b: UncheckedAccount<'info>,
+    /// CHECK: match escrow PDA
+    #[account(mut)]
+    pub match_escrow: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct RequestCancelMatch<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// CHECK: requesting player wallet, must sign
+    pub requester: Signer<'info>,
+    /// CHECK: account state for requester (not written, but checked for freeze? none)
+    pub system_program: Program<'info, System>,
+    /// CHECK: match escrow PDA
+    #[account(mut)]
+    pub match_escrow: UncheckedAccount<'info>,
+    /// CHECK: cancellation request PDA
+    #[account(mut)]
+    pub cancel_request: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct DisputeCancelMatch<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// CHECK: challenging player wallet, must sign
+    pub challenger: Signer<'info>,
+    /// CHECK: match escrow PDA
+    pub match_escrow: UncheckedAccount<'info>,
+    /// CHECK: cancellation request PDA
+    #[account(mut)]
+    pub cancel_request: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct FinalizeCancelMatch<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// CHECK: account state A
+    #[account(mut)]
+    pub account_state_a: UncheckedAccount<'info>,
+    /// CHECK: account state B
+    #[account(mut)]
+    pub account_state_b: UncheckedAccount<'info>,
+    /// CHECK: match escrow PDA
+    #[account(mut)]
+    pub match_escrow: UncheckedAccount<'info>,
+    /// CHECK: cancellation request PDA
+    #[account(mut)]
+    pub cancel_request: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
 pub struct Pause<'info> {
     #[account(mut, seeds = [b"config"], bump = config.bump)]
     pub config: Account<'info, Config>,
@@ -2793,9 +3255,10 @@ pub struct Config {
     pub pending_admin_eta_ts: i64,
     pub pending_admin_expiry_ts: i64,
     pub fee_liabilities: u64,
+    pub legal_reviewer_backup: Pubkey,
 }
 impl Config {
-    pub const SIZE: usize = 743;
+    pub const SIZE: usize = 775;
 }
 
 #[account]
@@ -2880,6 +3343,20 @@ pub struct MatchEscrow {
 }
 impl MatchEscrow {
     pub const SIZE: usize = 139;
+}
+
+#[account]
+pub struct MatchCancellation {
+    pub version: u8,
+    pub bump: u8,
+    pub match_id: [u8; 32],
+    pub requester: Pubkey,
+    pub requested_at: i64,
+    pub challenge_deadline: i64,
+    pub disputed: u8,
+}
+impl MatchCancellation {
+    pub const SIZE: usize = 1 + 1 + 32 + 32 + 8 + 8 + 1;
 }
 
 #[account]
@@ -3076,6 +3553,33 @@ pub struct MatchSettled {
     pub match_id: [u8; 32],
     pub result: u8,
     pub fee: u64,
+    pub slot: u64,
+    pub ts: i64,
+}
+
+#[event]
+pub struct MatchCancelled {
+    pub match_id: [u8; 32],
+    pub player_a: Pubkey,
+    pub player_b: Pubkey,
+    pub stake: u64,
+    pub slot: u64,
+    pub ts: i64,
+}
+
+#[event]
+pub struct CancelRequested {
+    pub match_id: [u8; 32],
+    pub requester: Pubkey,
+    pub challenge_deadline: i64,
+    pub slot: u64,
+    pub ts: i64,
+}
+
+#[event]
+pub struct CancelDisputed {
+    pub match_id: [u8; 32],
+    pub challenger: Pubkey,
     pub slot: u64,
     pub ts: i64,
 }
@@ -3700,6 +4204,22 @@ pub enum ErrorCode {
     DisputeInvalid,
     #[msg("E61: dispute not open")]
     DisputeNotOpen,
+    #[msg("E76: match already cancelled")]
+    MatchAlreadyCancelled,
+    #[msg("E77: cancellation not eligible (match age)")]
+    CancelNotEligible,
+    #[msg("E78: cancellation request exists")]
+    CancelRequestExists,
+    #[msg("E79: cancellation request missing")]
+    CancelRequestMissing,
+    #[msg("E80: cancellation disputed")]
+    CancelDisputed,
+    #[msg("E81: cancellation challenge window active")]
+    CancelWindowActive,
+    #[msg("E82: cancellation consent invalid")]
+    CancelConsentInvalid,
+    #[msg("E83: cancellation challenger mismatch")]
+    CancelChallengerMismatch,
 }
 
 // ---------- Phase 3 shared helpers ----------

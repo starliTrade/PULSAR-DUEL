@@ -26,6 +26,7 @@ describe("freeze_lifecycle", () => {
   const admins = Array.from({ length: 5 }, () => Keypair.generate());
   const guardian = Keypair.generate();
   const legalReviewer = Keypair.generate();
+  const legalReviewerBackup = Keypair.generate();
   const unauthorized = Keypair.generate();
 
   const keyFromSeed = (byte: number) => Keypair.fromSeed(Buffer.alloc(32, byte));
@@ -73,6 +74,7 @@ describe("freeze_lifecycle", () => {
         admins.map((a) => a.publicKey) as any,
         guardian.publicKey as any,
         legalReviewer.publicKey as any,
+        legalReviewerBackup.publicKey as any,
         new BN(3600) as any,
         new BN(604800) as any
       )
