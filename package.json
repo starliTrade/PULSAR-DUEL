@@ -7,6 +7,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:production": "vite build",
+    "verify:production-build": "bash scripts/verify-production-build.sh",
     "prebuild": "node scripts/sync-sw-version.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist",

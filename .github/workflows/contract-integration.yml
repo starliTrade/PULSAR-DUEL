@@ -6,6 +6,13 @@ on:
     branches:
       - "freebuff/a15535db1bcb9f90f34f30d5"
       - "verify/phase-4d-4-audit"
+  pull_request:
+    branches:
+      - main
+      - "verify/phase-4d-4-audit"
+
+permissions:
+  contents: read
 
 jobs:
   contract:
@@ -18,7 +25,7 @@ jobs:
       SOLANA_PATH: ${{ github.workspace }}/.solana
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install system dependencies
         run: |
@@ -29,13 +36,13 @@ jobs:
             libclang-dev build-essential
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
           cache: "npm"
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: "1.100.1"
 
@@ -283,3 +290,87 @@ jobs:
           ls -la target/deploy || true
           sha256sum target/deploy/pulsar_settlement.so || true
           tail -50 validator.log 2>/dev/null || true
+
+  production-build:
+    name: Production build verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.cargo
+      RUSTUP_HOME: ${{ github.workspace }}/.rustup
+      SOLANA_PATH: ${{ github.workspace }}/.solana
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libssl-dev libudev-dev pkg-config zlib1g-dev \
+            llvm clang cmake make libprotobuf-dev protobuf-compiler \
+            libclang-dev build-essential
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: "1.100.1"
+
+      - name: Install Solana/Agave CLI (pinned 4.4.2)
+        run: |
+          curl -sSfL https://release.anza.xyz/v4.4.2/install | sh
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+
+      - name: Install Anchor CLI (pinned 0.31.1)
+        run: |
+          cargo install --git https://github.com/coral-xyz/anchor anchor-cli --tag v0.31.1 --locked
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Run Rust unit tests (production features)
+        working-directory: programs/pulsar_settlement
+        run: cargo test --lib
+
+      - name: Build Anchor program (SBF, production features)
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          anchor build
+
+      - name: Verify production build excludes test-only instructions
+        run: bash scripts/verify-production-build.sh
+
+  frontend:
+    name: Frontend build and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Typecheck frontend
+        run: npm run typecheck
+
+      - name: Run frontend unit tests
+        run: npm run test:unit
+
+      - name: Production frontend build
+        run: npm run build:production
