@@ -39,6 +39,7 @@ describe("initialize_security", () => {
   ];
   const guardian = Keypair.generate();
   const legalReviewer = Keypair.generate();
+  const legalReviewerBackup = Keypair.generate();
 
   let mint: PublicKey;
   let config: PublicKey;
@@ -79,6 +80,7 @@ describe("initialize_security", () => {
     admins?: PublicKey[];
     guardian?: PublicKey;
     legalReviewer?: PublicKey;
+    legalReviewerBackup?: PublicKey;
     exitDelay?: number;
     timelock?: number;
   }): Promise<{ ok: boolean; err: any; sig: string | null }> {
@@ -90,6 +92,7 @@ describe("initialize_security", () => {
         (opts.admins ?? admins.map((a) => a.publicKey)) as any,
         (opts.guardian ?? guardian.publicKey) as any,
         (opts.legalReviewer ?? legalReviewer.publicKey) as any,
+        (opts.legalReviewerBackup ?? legalReviewerBackup.publicKey) as any,
         (opts.exitDelay !== undefined ? new BN(opts.exitDelay) : new BN(3600)) as any,
         (opts.timelock !== undefined ? new BN(opts.timelock) : new BN(604800)) as any
       )
@@ -261,6 +264,18 @@ describe("initialize_security", () => {
     await assertNoPartialInit("failed init");
   });
 
+  it("Init: default backup legal reviewer rejected (BadLegalReviewer)", async () => {
+    const r = await initCall({ legalReviewerBackup: PublicKey.default });
+    assert.isFalse(r.ok);
+    const name = errName(r.err);
+    assert.isTrue(
+      name === "BadLegalReviewer" ||
+        String(r.err?.message ?? "").includes("BadLegalReviewer"),
+      `expected BadLegalReviewer, got ${name}`
+    );
+    await assertNoPartialInit("failed init");
+  });
+
   // ---------- rejection: role conflicts ----------
 
   it("Init: guardian overlapping signer rejected (RoleConflict)", async () => {
@@ -276,6 +291,61 @@ describe("initialize_security", () => {
 
   it("Init: legal reviewer overlapping admin rejected (RoleConflict)", async () => {
     const r = await initCall({ legalReviewer: admins[0].publicKey });
+    assert.isFalse(r.ok);
+    const name = errName(r.err);
+    assert.isTrue(
+      name === "RoleConflict" || String(r.err?.message ?? "").includes("RoleConflict"),
+      `expected RoleConflict, got ${name}`
+    );
+    await assertNoPartialInit("failed init");
+  });
+
+  it("Init: backup legal reviewer equal to primary rejected (RoleConflict)", async () => {
+    const r = await initCall({ legalReviewerBackup: legalReviewer.publicKey });
+    assert.isFalse(r.ok);
+    const name = errName(r.err);
+    assert.isTrue(
+      name === "RoleConflict" || String(r.err?.message ?? "").includes("RoleConflict"),
+      `expected RoleConflict, got ${name}`
+    );
+    await assertNoPartialInit("failed init");
+  });
+
+  it("Init: backup legal reviewer overlapping signer rejected (RoleConflict)", async () => {
+    const r = await initCall({ legalReviewerBackup: signers[0].publicKey });
+    assert.isFalse(r.ok);
+    const name = errName(r.err);
+    assert.isTrue(
+      name === "RoleConflict" || String(r.err?.message ?? "").includes("RoleConflict"),
+      `expected RoleConflict, got ${name}`
+    );
+    await assertNoPartialInit("failed init");
+  });
+
+  it("Init: backup legal reviewer overlapping admin rejected (RoleConflict)", async () => {
+    const r = await initCall({ legalReviewerBackup: admins[0].publicKey });
+    assert.isFalse(r.ok);
+    const name = errName(r.err);
+    assert.isTrue(
+      name === "RoleConflict" || String(r.err?.message ?? "").includes("RoleConflict"),
+      `expected RoleConflict, got ${name}`
+    );
+    await assertNoPartialInit("failed init");
+  });
+
+  it("Init: backup legal reviewer overlapping guardian rejected (RoleConflict)", async () => {
+    const r = await initCall({ legalReviewerBackup: guardian.publicKey });
+    assert.isFalse(r.ok);
+    const name = errName(r.err);
+    assert.isTrue(
+      name === "RoleConflict" || String(r.err?.message ?? "").includes("RoleConflict"),
+      `expected RoleConflict, got ${name}`
+    );
+    await assertNoPartialInit("failed init");
+  });
+
+  it("Init: backup legal reviewer overlapping bootstrap rejected (RoleConflict)", async () => {
+    const r = await initCall({ legalReviewerBackup: payer.publicKey });
     assert.isFalse(r.ok);
     const name = errName(r.err);
     assert.isTrue(
@@ -378,7 +448,7 @@ describe("initialize_security", () => {
 
     const info = await conn.getAccountInfo(config);
     assert.isNotNull(info, "config account missing");
-    assert.equal(info!.data.length, 751, "config must be exactly 751 bytes");
+    assert.equal(info!.data.length, 783, "config must be exactly 783 bytes");
     assert.equal(info!.owner.toBase58(), program.programId.toBase58(), "config owner");
 
     const epochHeadInfo = await conn.getAccountInfo(epochHeadPda);
@@ -455,6 +525,7 @@ describe("initialize_security", () => {
     );
     assert.equal(cfg.guardian.toBase58(), guardian.publicKey.toBase58());
     assert.equal(cfg.legalReviewer.toBase58(), legalReviewer.publicKey.toBase58());
+    assert.equal(cfg.legalReviewerBackup.toBase58(), legalReviewerBackup.publicKey.toBase58());
     assert.equal(cfg.paused, false);
     assert.equal(cfg.exitMode, false);
     assert.equal(cfg.exitOpenedAt.toNumber(), 0);
@@ -494,7 +565,7 @@ describe("initialize_security", () => {
     // config unchanged
     const info = await conn.getAccountInfo(config);
     assert.isNotNull(info);
-    assert.equal(info!.data.length, 751);
+    assert.equal(info!.data.length, 783);
     // EpochHead unchanged and still initialized only once
     const ehAfterInfo = await conn.getAccountInfo(epochHeadPda);
     assert.isNotNull(ehAfterInfo, "epoch_head account missing after reinit");

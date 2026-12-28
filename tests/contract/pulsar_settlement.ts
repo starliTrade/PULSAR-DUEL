@@ -209,6 +209,7 @@ describe("pulsar_settlement", () => {
   const admins = [Keypair.generate(), Keypair.generate(), Keypair.generate(), Keypair.generate(), Keypair.generate()];
   const guardian = Keypair.generate();
   const legalReviewer = Keypair.generate();
+  const legalReviewerBackup = Keypair.generate();
   const domain = Buffer.alloc(32, 1);
   const BPF_LOADER_UPGRADEABLE_PROGRAM_ID = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
   let mint: PublicKey;
@@ -969,6 +970,7 @@ describe("pulsar_settlement", () => {
         admins.map((a) => a.publicKey),
         guardian.publicKey,
         legalReviewer.publicKey,
+        legalReviewerBackup.publicKey,
         new BN(3600),
         new BN(604800)
       )
@@ -2295,7 +2297,7 @@ describe("pulsar_settlement", () => {
       { label: "match_escrow", account: escPda, size: 147 },
       { label: "claim", account: wBuilt.claim, size: 115 },
       { label: "account_state", account: wBuilt.accountState, size: 290 },
-      { label: "config", account: config, size: 751 },
+      { label: "config", account: config, size: 783 },
     ];
     for (const c of checks) {
       const info = await conn.getAccountInfo(c.account);
