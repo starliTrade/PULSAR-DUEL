@@ -368,7 +368,16 @@ pub mod pulsar_settlement {
             ErrorCode::ClaimExists
         );
 
-        // ---------- frozen check on existing account state ----------
+        // ---------- canonical freeze state check (A1) ----------
+        // Active holds are authoritative only in FreezeState ["freeze", wallet].
+        // Legacy AccountState freeze fields are reserved and are never read.
+        let freeze_state = load_freeze_state_checked(&ctx.accounts.freeze_state, wallet)?;
+        require!(
+            !freeze_hold_active(freeze_state.as_ref(), now_ts),
+            ErrorCode::Frozen
+        );
+
+        // ---------- existing account state ----------
         let state_acc = &ctx.accounts.account_state;
         // owner check (defense-in-depth) for a funded account state PDA
         if !state_acc.to_account_info().data_is_empty() {
@@ -387,11 +396,6 @@ pub mod pulsar_settlement {
             require!(st.wallet == wallet, ErrorCode::WalletMismatch);
             Some(st)
         };
-        if let Some(s) = &existing_state {
-            let active = (s.freeze_kind == 1 && now_ts < s.frozen_until)
-                || (s.freeze_kind == 2 && (s.order_end == 0 || now_ts < s.order_end));
-            require!(!active, ErrorCode::Frozen);
-        }
 
         // ---------- vault / destination / mint validation (before state writes) ----------
         require_keys_eq!(ctx.accounts.vault.key(), config.vault, ErrorCode::BadVault);
@@ -458,7 +462,7 @@ pub mod pulsar_settlement {
         // Withdraw no longer handles match payouts; settle_match updates bitmap.
 
         // ---------- claim write ----------
-        create_pda(
+        create_pda_prefund_safe(
             &ctx.accounts.payer,
             &ctx.accounts.claim,
             8 + Claim::SIZE,
@@ -606,8 +610,8 @@ pub mod pulsar_settlement {
         // 2. exit mode
         require!(config.exit_mode, ErrorCode::ExitModeInactive);
 
-        // 3. wallet signer
-        require!(ctx.accounts.wallet.is_signer, ErrorCode::WalletMustSign);
+        // 3. wallet need not sign: exit is permissionless and sponsored (D16).
+        // The destination is fixed to the wallet's canonical USDC ATA.
 
         // 4. epoch head
         require!(ctx.accounts.epoch_head.version == 1, ErrorCode::BadVersion);
@@ -697,10 +701,12 @@ pub mod pulsar_settlement {
         require!(state.version == 2, ErrorCode::BadVersion);
         require!(state.wallet == wallet, ErrorCode::WalletMismatch);
 
-        // 13. active freeze check
-        let active_freeze = (state.freeze_kind == 1 && now_ts < state.frozen_until)
-            || (state.freeze_kind == 2 && (state.order_end == 0 || now_ts < state.order_end));
-        require!(!active_freeze, ErrorCode::Frozen);
+        // 13. active freeze check from canonical FreezeState (A1)
+        let freeze_state = load_freeze_state_checked(&ctx.accounts.freeze_state, wallet)?;
+        require!(
+            !freeze_hold_active(freeze_state.as_ref(), now_ts),
+            ErrorCode::Frozen
+        );
 
         // 14. claim PDA
         let (claim_pda, claim_bump) = Pubkey::find_program_address(
@@ -718,13 +724,11 @@ pub mod pulsar_settlement {
             return Err(ErrorCode::InvalidPda.into());
         }
 
-        // 15. payout rule
+        // 15. payout rule (A2: Option C; the fresh branch is removed)
         let payout: u64;
         let new_seq: u64 = state.seq;
-        if leaf_seq > state.seq {
-            require!(leaf_available >= state.available, ErrorCode::LeafStateMismatch);
-            payout = leaf_available;
-        } else if leaf_seq == state.seq {
+        require!(leaf_seq <= state.seq, ErrorCode::LeafStateMismatch);
+        if leaf_seq == state.seq {
             require!(leaf_available == state.available, ErrorCode::LeafStateMismatch);
             require!(leaf_reserved == state.reserved, ErrorCode::LeafStateMismatch);
             payout = leaf_available;
@@ -1158,8 +1162,8 @@ pub mod pulsar_settlement {
             .ok_or(ErrorCode::MathOverflow)?;
         let new_seq_b = st_b.seq.checked_add(1).ok_or(ErrorCode::MathOverflow)?;
 
-        // create escrow PDA
-        create_pda(
+        // create escrow PDA (prefund-safe)
+        create_pda_prefund_safe(
             &ctx.accounts.payer,
             &ctx.accounts.match_escrow,
             8 + MatchEscrow::SIZE,
@@ -1424,7 +1428,7 @@ pub mod pulsar_settlement {
             );
         }
         if fee_was_empty {
-            create_pda(
+            create_pda_prefund_safe(
                 &ctx.accounts.payer,
                 &ctx.accounts.fee_liability,
                 8 + FeeLiability::SIZE,
@@ -1687,13 +1691,8 @@ pub mod pulsar_settlement {
         require!(st_a.reserved >= stake, ErrorCode::StateBalanceUnderflow);
         require!(st_b.reserved >= stake, ErrorCode::StateBalanceUnderflow);
 
-        // freeze check (outgoing payout blocked)
-        let active_a = (st_a.freeze_kind == 1 && now_ts < st_a.frozen_until)
-            || (st_a.freeze_kind == 2 && (st_a.order_end == 0 || now_ts < st_a.order_end));
-        require!(!active_a, ErrorCode::Frozen);
-        let active_b = (st_b.freeze_kind == 1 && now_ts < st_b.frozen_until)
-            || (st_b.freeze_kind == 2 && (st_b.order_end == 0 || now_ts < st_b.order_end));
-        require!(!active_b, ErrorCode::Frozen);
+        // Freeze blocks only outgoing payouts (withdraw and exit). A consent
+        // cancellation returns reserved funds to available and is not blocked.
 
         // checked transitions
         let new_reserved_a = st_a.reserved.checked_sub(stake).ok_or(ErrorCode::MathOverflow)?;
@@ -1780,7 +1779,7 @@ pub mod pulsar_settlement {
         );
         require_keys_eq!(pda, ctx.accounts.cancel_request.key(), ErrorCode::InvalidPda);
 
-        create_pda(
+        create_pda_prefund_safe(
             &ctx.accounts.payer,
             &ctx.accounts.cancel_request,
             8 + MatchCancellation::SIZE,
@@ -1956,12 +1955,8 @@ pub mod pulsar_settlement {
         require!(st_a.reserved >= stake, ErrorCode::StateBalanceUnderflow);
         require!(st_b.reserved >= stake, ErrorCode::StateBalanceUnderflow);
 
-        let active_a = (st_a.freeze_kind == 1 && now_ts < st_a.frozen_until)
-            || (st_a.freeze_kind == 2 && (st_a.order_end == 0 || now_ts < st_a.order_end));
-        require!(!active_a, ErrorCode::Frozen);
-        let active_b = (st_b.freeze_kind == 1 && now_ts < st_b.frozen_until)
-            || (st_b.freeze_kind == 2 && (st_b.order_end == 0 || now_ts < st_b.order_end));
-        require!(!active_b, ErrorCode::Frozen);
+        // Freeze blocks only outgoing payouts (withdraw and exit). Finalizing a
+        // cancellation returns reserved funds to available and is not blocked.
 
         let new_reserved_a = st_a.reserved.checked_sub(stake).ok_or(ErrorCode::MathOverflow)?;
         let new_available_a = st_a.available.checked_add(stake).ok_or(ErrorCode::MathOverflow)?;
@@ -2086,9 +2081,9 @@ pub mod pulsar_settlement {
             .checked_add(1)
             .ok_or(ErrorCode::MathOverflow)?;
 
-        // Create AccountState if absent.
+        // Create AccountState if absent (prefund-safe).
         if existing_state.is_none() {
-            create_pda(
+            create_pda_prefund_safe(
                 &ctx.accounts.wallet,
                 &ctx.accounts.account_state,
                 8 + AccountState::SIZE,
@@ -2874,6 +2869,198 @@ pub mod pulsar_settlement {
 
         Ok(())
     }
+
+    // ---------- release instructions (7.10) ----------
+
+    /// Release an R1-R4 risk hold. Any active signer may release. The signer
+    /// that applied the hold must supply a non-zero reason hash while the
+    /// hold is still active.
+    pub fn release_risk(ctx: Context<ReleaseRisk>, reason_hash: [u8; 32]) -> Result<()> {
+        let now_ts = Clock::get()?.unix_timestamp;
+        let now_slot = Clock::get()?.slot;
+        let config = &ctx.accounts.config;
+        require!(config.version == 2, ErrorCode::BadVersion);
+
+        let mut st = load_freeze_state_mut(&ctx.accounts.freeze_state)?;
+        require!(st.freeze_kind == 1, ErrorCode::NoMatchingHold);
+
+        let signer = ctx.accounts.signer.key();
+        let is_current = config.signers.contains(&signer);
+        let is_previous = config.previous_valid_until_ts > 0
+            && now_ts < config.previous_valid_until_ts
+            && config.previous_signers.contains(&signer);
+        require!(is_current || is_previous, ErrorCode::Unauthorized);
+
+        let active = now_ts < st.frozen_until_ts;
+        if active && signer == st.frozen_by {
+            require!(reason_hash != [0u8; 32], ErrorCode::ReleaseReasonRequired);
+        }
+
+        if active {
+            // normalize the 30-day window
+            if st.risk_window_start_ts == 0
+                || now_ts
+                    >= st
+                        .risk_window_start_ts
+                        .checked_add(RISK_WINDOW_SECS as i64)
+                        .ok_or(ErrorCode::MathOverflow)?
+            {
+                st.risk_window_start_ts = now_ts;
+                st.risk_total_secs = 0;
+            }
+            let remaining = st.frozen_until_ts - now_ts;
+            if remaining > 0 {
+                let remaining_u64 = remaining as u64;
+                let deduct = remaining_u64.min(st.risk_total_secs);
+                st.risk_total_secs -= deduct;
+            }
+            st.last_freeze_end_ts = now_ts;
+        }
+
+        let wallet = st.wallet;
+        clear_freeze_fields(&mut st);
+        write_account(
+            &ctx.accounts.freeze_state,
+            FreezeState::DISCRIMINATOR,
+            &st,
+        )?;
+
+        emit!(ReleaseEvent {
+            wallet,
+            freeze_kind: 1,
+            lift_doc_hash: reason_hash,
+            slot: now_slot,
+            ts: now_ts,
+        });
+        Ok(())
+    }
+
+    /// Release an R5 legal hold after its order end time has passed. This is
+    /// permissionless and only clears the R5 freeze fields.
+    pub fn release_r5_auto(ctx: Context<ReleaseR5Auto>) -> Result<()> {
+        let now_ts = Clock::get()?.unix_timestamp;
+        let now_slot = Clock::get()?.slot;
+        require!(ctx.accounts.config.version == 2, ErrorCode::BadVersion);
+
+        let mut st = load_freeze_state_mut(&ctx.accounts.freeze_state)?;
+        require!(st.freeze_kind == 2, ErrorCode::NoMatchingHold);
+        require!(
+            st.order_end_ts != 0 && now_ts >= st.order_end_ts,
+            ErrorCode::NoMatchingHold
+        );
+
+        let wallet = st.wallet;
+        clear_freeze_fields(&mut st);
+        write_account(
+            &ctx.accounts.freeze_state,
+            FreezeState::DISCRIMINATOR,
+            &st,
+        )?;
+
+        emit!(ReleaseEvent {
+            wallet,
+            freeze_kind: 2,
+            lift_doc_hash: [0u8; 32],
+            slot: now_slot,
+            ts: now_ts,
+        });
+        Ok(())
+    }
+
+    /// Release an active R5 legal hold with a lift document. Requires two
+    /// signers from one active set (at least one non-applicant), the primary
+    /// or backup legal reviewer, and a non-zero lift hash that differs from
+    /// the basis document hash.
+    pub fn release_r5_document(
+        ctx: Context<ReleaseR5Document>,
+        lift_doc_hash: [u8; 32],
+    ) -> Result<()> {
+        let now_ts = Clock::get()?.unix_timestamp;
+        let now_slot = Clock::get()?.slot;
+        let config = &ctx.accounts.config;
+        require!(config.version == 2, ErrorCode::BadVersion);
+
+        let mut st = load_freeze_state_mut(&ctx.accounts.freeze_state)?;
+        require!(st.freeze_kind == 2, ErrorCode::NoMatchingHold);
+        let active = st.order_end_ts == 0 || now_ts < st.order_end_ts;
+        require!(active, ErrorCode::NoMatchingHold);
+
+        let s1 = ctx.accounts.first_signer.key();
+        let s2 = ctx.accounts.second_signer.key();
+        require!(s1 != s2, ErrorCode::R5LiftSigners);
+        let current_ok = config.signers.contains(&s1) && config.signers.contains(&s2);
+        let previous_ok = config.previous_valid_until_ts > 0
+            && now_ts < config.previous_valid_until_ts
+            && config.previous_signers.contains(&s1)
+            && config.previous_signers.contains(&s2);
+        require!(current_ok || previous_ok, ErrorCode::R5LiftSigners);
+        require!(
+            s1 != st.frozen_by || s2 != st.frozen_by,
+            ErrorCode::R5LiftSigners
+        );
+
+        let reviewer = ctx.accounts.legal_reviewer.key();
+        require!(
+            reviewer == config.legal_reviewer || reviewer == config.legal_reviewer_backup,
+            ErrorCode::R5LiftDocInvalid
+        );
+        require!(
+            lift_doc_hash != [0u8; 32] && lift_doc_hash != st.basis_doc_hash,
+            ErrorCode::R5LiftDocInvalid
+        );
+
+        let wallet = st.wallet;
+        clear_freeze_fields(&mut st);
+        write_account(
+            &ctx.accounts.freeze_state,
+            FreezeState::DISCRIMINATOR,
+            &st,
+        )?;
+
+        emit!(ReleaseEvent {
+            wallet,
+            freeze_kind: 2,
+            lift_doc_hash,
+            slot: now_slot,
+            ts: now_ts,
+        });
+        Ok(())
+    }
+}
+
+#[derive(Accounts)]
+pub struct ReleaseRisk<'info> {
+    pub signer: Signer<'info>,
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// CHECK: freeze state PDA, validated in the instruction
+    #[account(mut)]
+    pub freeze_state: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct ReleaseR5Auto<'info> {
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// CHECK: freeze state PDA, validated in the instruction
+    #[account(mut)]
+    pub freeze_state: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
+pub struct ReleaseR5Document<'info> {
+    pub first_signer: Signer<'info>,
+    pub second_signer: Signer<'info>,
+    pub legal_reviewer: Signer<'info>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    #[account(seeds = [b"config"], bump = config.bump)]
+    pub config: Account<'info, Config>,
+    /// CHECK: freeze state PDA, validated in the instruction
+    #[account(mut)]
+    pub freeze_state: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
@@ -2969,6 +3156,9 @@ pub struct Withdraw<'info> {
     /// CHECK: account state PDA, validated in the instruction
     #[account(mut)]
     pub account_state: UncheckedAccount<'info>,
+    /// CHECK: canonical freeze state PDA ["freeze", wallet]; read-only.
+    /// Absent (empty system account) means no hold.
+    pub freeze_state: UncheckedAccount<'info>,
     /// CHECK: claim PDA, validated in the instruction
     #[account(mut)]
     pub claim: UncheckedAccount<'info>,
@@ -2997,7 +3187,8 @@ pub struct Exit<'info> {
     pub payer: Signer<'info>,
     #[account(mut, seeds = [b"config"], bump)]
     pub config: Account<'info, Config>,
-    pub wallet: Signer<'info>,
+    /// CHECK: wallet pubkey; does not sign (permissionless exit, D16)
+    pub wallet: UncheckedAccount<'info>,
     #[account(mut, seeds = [b"epoch_head"], bump)]
     pub epoch_head: Account<'info, EpochHead>,
     /// CHECK: epoch record PDA, validated in instruction
@@ -3006,6 +3197,9 @@ pub struct Exit<'info> {
     /// CHECK: account state PDA, must already exist
     #[account(mut)]
     pub account_state: UncheckedAccount<'info>,
+    /// CHECK: canonical freeze state PDA ["freeze", wallet]; read-only.
+    /// Absent (empty system account) means no hold.
+    pub freeze_state: UncheckedAccount<'info>,
     /// CHECK: claim PDA, validated in instruction
     #[account(mut)]
     pub claim: UncheckedAccount<'info>,
@@ -3865,40 +4059,6 @@ fn parse_ed25519(data: &[u8]) -> Result<(Vec<u8>, Vec<Pubkey>)> {
     Ok((message.unwrap(), pubkeys))
 }
 
-fn create_pda<'info>(
-    payer: &Signer<'info>,
-    target: &UncheckedAccount<'info>,
-    space: usize,
-    seeds: &[&[u8]],
-    bump: u8,
-    system_program: &Program<'info, System>,
-) -> Result<()> {
-    let rent = Rent::get()?;
-    let lamports = rent.minimum_balance(space);
-    let mut all: Vec<&[u8]> = seeds.to_vec();
-    let bump_arr = [bump];
-    all.push(&bump_arr);
-    let signer: &[&[u8]] = &all;
-    let signers = &[signer];
-    let ix = system_instruction::create_account(
-        payer.key,
-        target.key,
-        lamports,
-        space as u64,
-        &crate::ID,
-    );
-    anchor_lang::solana_program::program::invoke_signed(
-        &ix,
-        &[
-            payer.to_account_info(),
-            target.to_account_info(),
-            system_program.to_account_info(),
-        ],
-        signers,
-    )?;
-    Ok(())
-}
-
 fn write_account<T: AnchorSerialize>(acc: &UncheckedAccount, disc: &[u8], value: &T) -> Result<()> {
     let mut data = acc.try_borrow_mut_data()?;
     data[0..8].copy_from_slice(disc);
@@ -3940,6 +4100,23 @@ fn node_hash(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
+/// Validate that an existing account is an uninitialized PDA target.
+/// Only a system-owned account with zero data is safe to initialize. A
+/// program-owned account is already initialized (or malformed) and is never
+/// overwritten. Any other owner or any pre-existing data is rejected.
+pub fn validate_uninitialized_pda_target(owner: Pubkey, data_len: usize) -> Result<()> {
+    if owner == crate::ID {
+        return Err(ErrorCode::AlreadyInitialized.into());
+    }
+    require_keys_eq!(
+        owner,
+        anchor_lang::solana_program::system_program::ID,
+        ErrorCode::InvalidOwner
+    );
+    require!(data_len == 0, ErrorCode::InvalidPda);
+    Ok(())
+}
+
 fn create_pda_prefund_safe<'info>(
     payer: &Signer<'info>,
     target: &UncheckedAccount<'info>,
@@ -3950,6 +4127,9 @@ fn create_pda_prefund_safe<'info>(
 ) -> Result<()> {
     let target_info = target.to_account_info();
     let owner = *target_info.owner;
+    let data_len = target_info.data_len();
+    validate_uninitialized_pda_target(owner, data_len)?;
+
     let rent = Rent::get()?;
     let required = rent.minimum_balance(space);
     let current_lamports = target_info.lamports();
@@ -3959,18 +4139,6 @@ fn create_pda_prefund_safe<'info>(
     all.push(&bump_arr);
     let signer: &[&[u8]] = &all;
     let signers = &[signer];
-
-    if owner == crate::ID {
-        // An already program-owned empty account is not a valid initialized
-        // Claim and cannot be safely recovered as a prefunded PDA. Reject it
-        // deterministically instead of writing into insufficient space.
-        if !target_info.data_is_empty() {
-            return Err(ErrorCode::ClaimExists.into());
-        }
-        return Err(ErrorCode::InvalidPda.into());
-    }
-    require_keys_eq!(owner, anchor_lang::solana_program::system_program::ID, ErrorCode::InvalidOwner);
-    require!(target_info.data_is_empty(), ErrorCode::InvalidPda);
 
     if current_lamports == 0 {
         let ix = system_instruction::create_account(
@@ -3990,6 +4158,8 @@ fn create_pda_prefund_safe<'info>(
             signers,
         )?;
     } else {
+        // Prefunded system-owned PDA: top up, allocate the exact space, then
+        // assign ownership to this program.
         let topup = required.saturating_sub(current_lamports);
         if topup > 0 {
             let ix = system_instruction::transfer(payer.key, target.key, topup);
@@ -4016,6 +4186,59 @@ fn create_pda_prefund_safe<'info>(
         )?;
     }
     Ok(())
+}
+
+/// Load the canonical FreezeState PDA for `wallet` in read-only mode.
+/// An absent (system-owned, empty) account means no hold. Any other owner,
+/// malformed data, wrong version, wallet or bump fails.
+fn load_freeze_state_checked(
+    acc: &UncheckedAccount,
+    wallet: Pubkey,
+) -> Result<Option<FreezeState>> {
+    let info = acc.to_account_info();
+    let (expected, bump) = freeze_pda(wallet);
+    require_keys_eq!(expected, info.key(), ErrorCode::InvalidPda);
+    if info.data_is_empty() {
+        require_keys_eq!(
+            *info.owner,
+            anchor_lang::solana_program::system_program::ID,
+            ErrorCode::InvalidPda
+        );
+        return Ok(None);
+    }
+    require_keys_eq!(*info.owner, crate::ID, ErrorCode::InvalidPda);
+    let st: FreezeState = FreezeState::try_deserialize(&mut &info.data.borrow()[..])?;
+    require!(st.version == 1, ErrorCode::BadVersion);
+    require_keys_eq!(st.wallet, wallet, ErrorCode::WalletMismatch);
+    require!(st.bump == bump, ErrorCode::InvalidPda);
+    Ok(Some(st))
+}
+
+/// Load an existing canonical FreezeState PDA for release instructions.
+fn load_freeze_state_mut(acc: &UncheckedAccount) -> Result<FreezeState> {
+    let info = acc.to_account_info();
+    require!(!info.data_is_empty(), ErrorCode::NoMatchingHold);
+    require_keys_eq!(*info.owner, crate::ID, ErrorCode::InvalidOwner);
+    let st: FreezeState = FreezeState::try_deserialize(&mut &info.data.borrow()[..])?;
+    require!(st.version == 1, ErrorCode::BadVersion);
+    let (expected, bump) = freeze_pda(st.wallet);
+    require_keys_eq!(expected, info.key(), ErrorCode::InvalidPda);
+    require!(st.bump == bump, ErrorCode::InvalidPda);
+    Ok(st)
+}
+
+/// Clear the active hold fields while preserving risk history and dispute_id.
+fn clear_freeze_fields(st: &mut FreezeState) {
+    st.freeze_kind = 0;
+    st.reason_code = 0;
+    st.frozen_by = Pubkey::default();
+    st.evidence_hash = [0u8; 32];
+    st.applied_slot = 0;
+    st.applied_at_ts = 0;
+    st.frozen_until_ts = 0;
+    st.order_end_ts = 0;
+    st.basis_doc_hash = [0u8; 32];
+    st.r5_market = 0;
 }
 
 // ---------- errors ----------
@@ -4456,5 +4679,55 @@ mod phase3_unit2_tests {
         let d = Dispute::new_open(Pubkey::default(), [1u8; 32], 1, 42);
         assert!(d.is_open());
         assert!(!d.is_closed());
+    }
+
+    #[test]
+    fn prefund_target_validation() {
+        let system = anchor_lang::solana_program::system_program::ID;
+        // Only a system-owned, zero-data account may be initialized.
+        assert!(validate_uninitialized_pda_target(system, 0).is_ok());
+        assert!(validate_uninitialized_pda_target(system, 1).is_err());
+        assert!(validate_uninitialized_pda_target(crate::ID, 0).is_err());
+        assert!(validate_uninitialized_pda_target(crate::ID, 100).is_err());
+        assert!(validate_uninitialized_pda_target(Pubkey::new_from_array([9u8; 32]), 0).is_err());
+    }
+
+    #[test]
+    fn clear_freeze_fields_preserves_risk_history() {
+        let mut fs = FreezeState::new(Pubkey::new_from_array([4u8; 32]), 3);
+        fs.freeze_kind = 2;
+        fs.reason_code = 5;
+        fs.frozen_by = Pubkey::new_from_array([5u8; 32]);
+        fs.evidence_hash = [6u8; 32];
+        fs.frozen_until_ts = 99;
+        fs.order_end_ts = 123;
+        fs.basis_doc_hash = [7u8; 32];
+        fs.r5_market = 4;
+        fs.dispute_id = [8u8; 32];
+        fs.last_risk_freeze_by = Pubkey::new_from_array([10u8; 32]);
+        fs.risk_window_start_ts = 50;
+        fs.risk_total_secs = 60;
+        fs.risk_freeze_count = 2;
+        fs.last_freeze_end_ts = 70;
+
+        clear_freeze_fields(&mut fs);
+
+        assert_eq!(fs.freeze_kind, 0);
+        assert_eq!(fs.reason_code, 0);
+        assert_eq!(fs.frozen_by, Pubkey::default());
+        assert_eq!(fs.evidence_hash, [0u8; 32]);
+        assert_eq!(fs.frozen_until_ts, 0);
+        assert_eq!(fs.order_end_ts, 0);
+        assert_eq!(fs.basis_doc_hash, [0u8; 32]);
+        assert_eq!(fs.r5_market, 0);
+        assert!(!fs.is_active(0));
+        assert!(!fs.is_active(i64::MAX));
+        // Risk history and dispute binding are preserved.
+        assert_eq!(fs.dispute_id, [8u8; 32]);
+        assert_eq!(fs.last_risk_freeze_by, Pubkey::new_from_array([10u8; 32]));
+        assert_eq!(fs.risk_window_start_ts, 50);
+        assert_eq!(fs.risk_total_secs, 60);
+        assert_eq!(fs.risk_freeze_count, 2);
+        assert_eq!(fs.last_freeze_end_ts, 70);
     }
 }

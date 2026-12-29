@@ -34,11 +34,13 @@ function i64(buf, off, n) {
   buf.writeBigInt64LE(BigInt(n), off);
 }
 
-// ---------- frozen AccountState fixtures ----------
+// ---------- AccountState fixtures used by freeze/payout tests ----------
+// The legacy AccountState freeze fields are reserved and MUST be zero in v1.
+// Holds are enforced only from the canonical FreezeState PDA.
 const activeWallet = Keypair.fromSeed(Buffer.alloc(32, 0x51));
 const expiredWallet = Keypair.fromSeed(Buffer.alloc(32, 0x52));
 
-function accountStateData(wallet, freezeKind, frozenUntil) {
+function accountStateData(wallet) {
   const disc = sha256Discriminator("AccountState");
   const buf = Buffer.alloc(290);
   let o = 0;
@@ -49,13 +51,13 @@ function accountStateData(wallet, freezeKind, frozenUntil) {
   u64(buf, o, 2); o += 8; // seq
   u64(buf, o, 5_000_000); o += 8; // available
   u64(buf, o, 0); o += 8; // reserved
-  buf.writeUInt8(freezeKind, o); o += 1; // freeze_kind
-  buf.writeUInt8(1, o); o += 1; // reason_code
+  buf.writeUInt8(0, o); o += 1; // freeze_kind (reserved zero)
+  buf.writeUInt8(0, o); o += 1; // reason_code (reserved zero)
   Buffer.alloc(32).copy(buf, o); o += 32; // frozen_by
   Buffer.alloc(32).copy(buf, o); o += 32; // evidence_hash
   u64(buf, o, 0); o += 8; // applied_slot
   i64(buf, o, 0); o += 8; // applied_at
-  i64(buf, o, frozenUntil); o += 8; // frozen_until
+  i64(buf, o, 0); o += 8; // frozen_until
   i64(buf, o, 0); o += 8; // order_end
   Buffer.alloc(32).copy(buf, o); o += 32; // basis_doc_hash
   buf.writeUInt16LE(0, o); o += 2; // r5_market
@@ -73,7 +75,7 @@ const activeStatePda = findPda([Buffer.from("account"), activeWallet.publicKey.t
 writeJson(
   path.join(__dirname, "frozen_active.json"),
   activeStatePda,
-  accountStateData(activeWallet.publicKey, 1, 4102444800),
+  accountStateData(activeWallet.publicKey),
   PROGRAM_ID
 );
 
@@ -81,7 +83,7 @@ const expiredStatePda = findPda([Buffer.from("account"), expiredWallet.publicKey
 writeJson(
   path.join(__dirname, "frozen_expired.json"),
   expiredStatePda,
-  accountStateData(expiredWallet.publicKey, 1, 1),
+  accountStateData(expiredWallet.publicKey),
   PROGRAM_ID
 );
 
@@ -417,4 +419,3 @@ challengeMatchId = Buffer.alloc(32, 0xf0);
 console.log("challenge player A:", challengePlayerA.publicKey.toBase58());
 console.log("challenge player B:", challengePlayerB.publicKey.toBase58());
 console.log("challenge match id:", challengeMatchId.toString("hex"));
-

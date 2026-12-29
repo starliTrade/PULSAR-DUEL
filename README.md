@@ -4,8 +4,15 @@ PULSAR-DUEL is a browser game: a simultaneous hidden-choice duel against a
 training bot. Both players pick one of four moves, the moves stay sealed until
 the clash, and the first player to two round wins takes the match.
 
-Practice only: no wallet, no server, no stakes, no payouts and no ranking.
-Progress (XP, level, history) is stored in this browser's `localStorage`.
+The browser game is practice only: no wallet, no server, no stakes, no payouts
+and no ranking. Progress (XP, level, history) is stored in this browser's
+`localStorage`.
+
+A Solana/Anchor settlement contract lives in `programs/pulsar_settlement`. It is
+under audit and test and is not deployed. Real-money use stays blocked by the
+legal gate in `docs/SETTLEMENT-SPEC.md` Section 13. Current contract behavior is
+defined by `docs/SETTLEMENT-SPEC.md`, `docs/SOLANA-CONTRACT-SPEC.md` and the
+source.
 
 ## Rules (Version A, locked)
 
@@ -45,6 +52,21 @@ npm run lint           # tsc --noEmit && eslint . --max-warnings 0
 npm run test:unit      # frontend unit tests (vitest)
 npm run verify         # lint + unit tests in one command
 ```
+
+### Settlement contract (audit/test)
+
+```bash
+npm ci
+cd programs/pulsar_settlement && cargo test --lib && cd ../..
+anchor build -- --features test-instructions   # SBF test build
+npx tsc --noEmit -p tsconfig.contract.json     # contract test typecheck
+anchor build                                   # production SBF build
+bash scripts/verify-production-build.sh        # production IDL allowlist
+```
+
+The full contract integration suites run in CI
+(`.github/workflows/contract-integration.yml`) against a local validator with
+preloaded fixtures.
 
 ## Layout
 

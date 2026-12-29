@@ -1,5 +1,15 @@
 # PULSAR-DUEL — Money-Path Audit
 
+> **Historical audit — partly superseded.** This report describes the source
+> and specifications at the time of writing. Current behavior is defined by
+> `docs/SETTLEMENT-SPEC.md`, `docs/SOLANA-CONTRACT-SPEC.md` and
+> `programs/pulsar_settlement/src/lib.rs`. Superseded points: the credit prefix
+> is removed (`credit_flag != 0` fails E24); the exit fresh branch is removed
+> (`leaf_seq > state.seq` fails E40); exit is permissionless (the wallet does
+> not sign); holds are enforced from `FreezeState` (`AccountState` freeze
+> fields are reserved zero); release instructions exist; PDA creation is
+> prefund-safe. The historical analysis is kept as evidence.
+
 Audit of the locked money paths against `docs/SOLANA-CONTRACT-SPEC.md`
 (Revision 1, with the `match_settlement` PDA addition) and
 `docs/SETTLEMENT-SPEC.md` (Revision 3.2). This document is an audit, not a

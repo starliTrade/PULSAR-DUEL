@@ -357,6 +357,18 @@ describe("pulsar_settlement", () => {
       program.programId
     )[0];
   }
+  function pdaFreeze(wallet: PublicKey): PublicKey {
+    return PublicKey.findProgramAddressSync(
+      [Buffer.from("freeze"), wallet.toBuffer()],
+      program.programId
+    )[0];
+  }
+  function pdaFreezeEvidence(wallet: PublicKey, ev: Buffer): PublicKey {
+    return PublicKey.findProgramAddressSync(
+      [Buffer.from("freeze_evidence"), wallet.toBuffer(), ev],
+      program.programId
+    )[0];
+  }
   function ataOf(wallet: PublicKey): PublicKey {
     return getAssociatedTokenAddressSync(mint, wallet);
   }
@@ -436,6 +448,9 @@ describe("pulsar_settlement", () => {
   // The three PDA record types are passed as UncheckedAccount in the IDL, so
   // Anchor does not generate decoders for them. Decode the on-chain Borsh
   // bytes directly (layout from docs/SOLANA-CONTRACT-SPEC.md).
+  function discOf(name: string): Buffer {
+    return createHash("sha256").update(`account:${name}`).digest().subarray(0, 8);
+  }
   function bnAt(data: Buffer, o: number): BN {
     return new BN(data.readBigUInt64LE(o).toString());
   }
@@ -651,11 +666,13 @@ describe("pulsar_settlement", () => {
       accountState?: PublicKey;
       claim?: PublicKey;
       matchSettlement?: PublicKey;
+      freezeState?: PublicKey;
     } = {}
   ) {
     const accountState = overrides.accountState ?? pdaAccountState(wallet);
     const claim = overrides.claim ?? pdaClaim(kind, matchId, wallet);
     const matchSettlement = overrides.matchSettlement ?? pdaMs(matchId);
+    const freezeState = overrides.freezeState ?? pdaFreeze(wallet);
     const ix = await program.methods
       .withdraw(authIxIndex)
       .accountsPartial({
@@ -663,6 +680,7 @@ describe("pulsar_settlement", () => {
         config,
         wallet,
         accountState,
+        freezeState,
         claim,
         matchSettlement,
         vault,
@@ -1002,6 +1020,14 @@ describe("pulsar_settlement", () => {
     await send(rtx);
 
     const receipt = winReceipt({ matchId, playerA: A, playerB: B });
+    // A5: prefund the fixed FeeLiability PDA before the first settlement.
+    const feePda = pdaFeeLiability();
+    assert.isNull(await conn.getAccountInfo(feePda), "FeeLiability must not exist before first settlement");
+    await prefundPda(feePda, 1000);
+    const feePre = await conn.getAccountInfo(feePda);
+    assert.isNotNull(feePre);
+    assert.equal(feePre!.owner.toBase58(), SystemProgram.programId.toBase58());
+    assert.equal(feePre!.data.length, 0);
     const { tx: settleTx, escrow, feeLiability } = await buildSettleTx(A, B, matchId, receipt);
     await send(settleTx);
 
@@ -1020,6 +1046,27 @@ describe("pulsar_settlement", () => {
 
     const fl = await fetchFeeLiability(pdaFeeLiability());
     assert.equal(fl.total.toNumber(), FEE);
+    const feeInfo = await conn.getAccountInfo(feePda);
+    assert.isNotNull(feeInfo);
+    assert.equal(feeInfo!.owner.toBase58(), program.programId.toBase58(), "prefunded FeeLiability owner");
+    assert.equal(feeInfo!.data.length, 8 + 10, "prefunded FeeLiability size");
+    assert.isAtLeast(
+      feeInfo!.lamports,
+      await conn.getMinimumBalanceForRentExemption(feeInfo!.data.length),
+      "prefunded FeeLiability must be rent-exempt"
+    );
+    assert.deepEqual(
+      (await accountData(feePda, "fee_liability")).subarray(0, 8),
+      discOf("FeeLiability"),
+      "prefunded FeeLiability discriminator"
+    );
+    const feeParsed = await fetchFeeLiability(feePda);
+    assert.equal(feeParsed.version, 1);
+    assert.equal(
+      feeParsed.bump,
+      PublicKey.findProgramAddressSync([Buffer.from("fee_liability")], program.programId)[1]
+    );
+    assert.equal(feeParsed.total.toNumber(), FEE);
 
     const stA0 = await fetchAccountState(pdaAccountState(A.publicKey));
     const stB0 = await fetchAccountState(pdaAccountState(B.publicKey));
@@ -1895,10 +1942,129 @@ describe("pulsar_settlement", () => {
     assert.isNull(await conn.getAccountInfo(pdaMs(baseId)));
   });
 
-  // ---------- Freeze ----------
+  it("Withdrawal kind=1: prefunded claim PDA succeeds (A5)", async () => {
+    const W = Keypair.generate();
+    await fundPlayer(W, 200_000);
+    const id1 = id(0xbd);
+    const claimPda = pdaClaim(1, id1, W.publicKey);
+    assert.isNull(await conn.getAccountInfo(claimPda));
+    await prefundPda(claimPda, 1000);
+    const preInfo = await conn.getAccountInfo(claimPda);
+    assert.isNotNull(preInfo);
+    assert.equal(preInfo!.owner.toBase58(), SystemProgram.programId.toBase58());
+    assert.equal(preInfo!.data.length, 0);
 
-  it("Freeze: active AccountState freeze does not block reserve", async () => {
+    const stBefore = await fetchAccountState(pdaAccountState(W.publicKey));
+    assert.isAbove(stBefore.available.toNumber(), 50_000);
+    const amount = 50_000;
+    const receipt = withdrawalReceipt({
+      id: id1,
+      payee: W.publicKey,
+      amount,
+      nonceFill: 61,
+    });
+    const tr: Tr = {
+      creditFlag: 0,
+      wPrevSeq: BigInt(stBefore.seq.toNumber()),
+      wPrevBalance: BigInt(stBefore.available.toNumber()),
+      wNewSeq: BigInt(stBefore.seq.toNumber() + 1),
+      wNewBalance: BigInt(stBefore.available.toNumber() - amount),
+    };
+    const built = await buildWithdrawTx({
+      wallet: W.publicKey,
+      matchId: id1,
+      receipt,
+      tr,
+      kind: 1,
+      walletSigner: true,
+      walletKp: W,
+      createAta: true,
+    });
+    await send(built.tx);
+
+    const info = await conn.getAccountInfo(claimPda);
+    assert.isNotNull(info);
+    assert.equal(info!.owner.toBase58(), program.programId.toBase58());
+    assert.equal(info!.data.length, 8 + 107);
+    assert.isAtLeast(
+      info!.lamports,
+      await conn.getMinimumBalanceForRentExemption(info!.data.length)
+    );
+    assert.deepEqual(
+      (await accountData(claimPda, "claim")).subarray(0, 8),
+      discOf("Claim"),
+      "prefunded Claim discriminator"
+    );
+    const claim = await fetchClaim(claimPda);
+    assert.equal(claim.version, 1);
+    assert.equal(claim.kind, 1);
+    assert.equal(claim.payee.toBase58(), W.publicKey.toBase58());
+    assert.equal(claim.amount.toNumber(), amount);
+    assert.equal(claim.newSeq.toNumber(), stBefore.seq.toNumber() + 1);
+    const stAfter = await fetchAccountState(pdaAccountState(W.publicKey));
+    assert.equal(stAfter.available.toNumber(), stBefore.available.toNumber() - amount);
+  });
+
+  it("Reserve: prefunded MatchEscrow PDA is initialized safely (A5)", async () => {
+    const A = Keypair.generate();
+    const B = Keypair.generate();
+    await fundPlayer(A, 2_000_000);
+    await fundPlayer(B, 2_000_000);
+    const matchId = id(0xbe);
+    const escrowPda = pdaMatchEscrow(matchId);
+    assert.isNull(await conn.getAccountInfo(escrowPda));
+    await prefundPda(escrowPda, 1000);
+    const preInfo = await conn.getAccountInfo(escrowPda);
+    assert.isNotNull(preInfo);
+    assert.equal(preInfo!.owner.toBase58(), SystemProgram.programId.toBase58());
+    assert.equal(preInfo!.data.length, 0);
+
+    const { tx } = await reserveHelper(A, B, matchId, STAKE);
+    await send(tx);
+
+    const info = await conn.getAccountInfo(escrowPda);
+    assert.isNotNull(info);
+    assert.equal(info!.owner.toBase58(), program.programId.toBase58());
+    assert.equal(info!.data.length, 8 + 139);
+    assert.isAtLeast(
+      info!.lamports,
+      await conn.getMinimumBalanceForRentExemption(info!.data.length)
+    );
+    assert.deepEqual(
+      (await accountData(escrowPda, "match_escrow")).subarray(0, 8),
+      discOf("MatchEscrow"),
+      "prefunded MatchEscrow discriminator"
+    );
+    const esc = await fetchMatchEscrow(escrowPda);
+    assert.equal(esc.version, 1);
+    assert.deepEqual(Buffer.from(esc.matchId), matchId);
+    assert.equal(esc.playerA.toBase58(), A.publicKey.toBase58());
+    assert.equal(esc.playerB.toBase58(), B.publicKey.toBase58());
+    assert.equal(esc.stake.toNumber(), STAKE);
+    assert.equal(esc.status, 0);
+    assert.equal(esc.reservedA.toNumber(), STAKE);
+    assert.equal(esc.reservedB.toNumber(), STAKE);
+    const stA = await fetchAccountState(pdaAccountState(A.publicKey));
+    const stB = await fetchAccountState(pdaAccountState(B.publicKey));
+    assert.equal(stA.seq.toNumber(), 2);
+    assert.equal(stA.available.toNumber(), 1_000_000);
+    assert.equal(stA.reserved.toNumber(), STAKE);
+    assert.equal(stB.seq.toNumber(), 2);
+    assert.equal(stB.available.toNumber(), 1_000_000);
+    assert.equal(stB.reserved.toNumber(), STAKE);
+  });
+
+  // ---------- Freeze (canonical FreezeState enforcement, A1) ----------
+
+  it("Freeze: real active risk hold does not block reserve", async () => {
     const activeKp = Keypair.fromSeed(Buffer.alloc(32, 0x51));
+    await freezeWallet({
+      wallet: activeKp.publicKey,
+      reason: 1,
+      ev: Buffer.alloc(32, 0xb1),
+      duration: 259200,
+      applicants: [signers[0]],
+    });
     const other = Keypair.generate();
     await fundPlayer(other, STAKE);
 
@@ -1910,8 +2076,16 @@ describe("pulsar_settlement", () => {
     assert.equal(esc.status, 0);
   });
 
-  it("Freeze: expired AccountState freeze allows reserve", async () => {
+  it("Freeze: real expired risk hold allows reserve", async () => {
     const expiredKp = Keypair.fromSeed(Buffer.alloc(32, 0x52));
+    await freezeWallet({
+      wallet: expiredKp.publicKey,
+      reason: 1,
+      ev: Buffer.alloc(32, 0xb2),
+      duration: 1,
+      applicants: [signers[0]],
+    });
+    await sleep(2000);
     const other = Keypair.generate();
     await fundPlayer(other, STAKE);
 
@@ -1921,8 +2095,10 @@ describe("pulsar_settlement", () => {
     assert.isNotNull(sig);
   });
 
-  it("Freeze: expired AccountState freeze allows settle", async () => {
+  it("Freeze: real expired risk hold allows settle", async () => {
     const expiredKp = Keypair.fromSeed(Buffer.alloc(32, 0x52));
+    const fsInfo = await conn.getAccountInfo(pdaFreeze(expiredKp.publicKey));
+    assert.isNotNull(fsInfo, "real FreezeState must exist");
     const other = Keypair.generate();
     await fundPlayer(other, STAKE);
 
@@ -1937,8 +2113,10 @@ describe("pulsar_settlement", () => {
     assert.equal(esc.status, 1);
   });
 
-  it("Freeze: active AccountState freeze does not block settle", async () => {
+  it("Freeze: real active risk hold does not block settle", async () => {
     const activeKp = Keypair.fromSeed(Buffer.alloc(32, 0x51));
+    const fsInfo = await conn.getAccountInfo(pdaFreeze(activeKp.publicKey));
+    assert.isNotNull(fsInfo, "real FreezeState must exist");
     const other = Keypair.generate();
     await fundPlayer(other, STAKE);
 
@@ -1953,23 +2131,27 @@ describe("pulsar_settlement", () => {
     assert.equal(esc.status, 1);
   });
 
-  it("Freeze: active AccountState freeze blocks withdraw", async () => {
+  it("Freeze: real active risk hold blocks withdraw", async () => {
     const activeKp = Keypair.fromSeed(Buffer.alloc(32, 0x51));
+    const fsInfo = await conn.getAccountInfo(pdaFreeze(activeKp.publicKey));
+    assert.isNotNull(fsInfo, "real FreezeState must exist");
     const wMatchId = id(0xc5);
+    const stBefore = await fetchAccountState(pdaAccountState(activeKp.publicKey));
+    const amount = 100_000;
+    assert.isAbove(stBefore.available.toNumber(), amount);
     const wReceipt = withdrawalReceipt({
       id: wMatchId,
       payee: activeKp.publicKey,
-      amount: 100_000,
+      amount,
       nonceFill: 51,
     });
     const tr: Tr = {
       creditFlag: 0,
-      wPrevSeq: 2n,
-      wPrevBalance: 5_000_000n,
-      wNewSeq: 3n,
-      wNewBalance: 4_900_000n,
+      wPrevSeq: BigInt(stBefore.seq.toNumber()),
+      wPrevBalance: BigInt(stBefore.available.toNumber()),
+      wNewSeq: BigInt(stBefore.seq.toNumber() + 1),
+      wNewBalance: BigInt(stBefore.available.toNumber() - amount),
     };
-    const dest = ataOf(activeKp.publicKey);
     await send(await compileV0([createAtaIx(activeKp.publicKey)]));
     const built = await buildWithdrawTx({
       wallet: activeKp.publicKey,
@@ -1981,19 +2163,22 @@ describe("pulsar_settlement", () => {
       walletKp: activeKp,
       createAta: false,
     });
-    const raw = await sendRawAndWait(built.tx);
-    assert.isNotNull(raw.meta.meta!.err);
-    const ce = decodeCustom(raw.meta.meta!.err);
+    const val = await simulate(built.tx);
+    assert.isNotNull(val.err, "active hold must block withdraw");
+    const ce = decodeCustom(val.err);
     assert.equal(ce?.name, "Frozen");
+    assert.isNull(await conn.getAccountInfo(built.claim), "no claim on blocked withdraw");
   });
 
-  it("Freeze: expired AccountState freeze allows withdraw", async () => {
+  it("Freeze: payout allowed after real hold expiry", async () => {
     const expiredKp = Keypair.fromSeed(Buffer.alloc(32, 0x52));
+    const fsInfo = await conn.getAccountInfo(pdaFreeze(expiredKp.publicKey));
+    assert.isNotNull(fsInfo, "real FreezeState must exist");
     const wMatchId = id(0xc6);
     const dest = ataOf(expiredKp.publicKey);
     await send(await compileV0([createAtaIx(expiredKp.publicKey)]));
-    // Read the shared fixture state at the moment of withdrawal; earlier
-    // freeze tests changed its seq/available/reserved.
+    // Read the shared state at the moment of withdrawal; earlier tests changed
+    // its seq/available/reserved.
     const stBefore = await fetchAccountState(pdaAccountState(expiredKp.publicKey));
     const amount = 100_000;
     assert.isAbove(stBefore.available.toNumber(), amount);
@@ -2711,6 +2896,104 @@ describe("pulsar_settlement", () => {
     const tx = await compileV0([ix], [auth]);
     await send(tx);
   }
+
+  async function prefundPda(pk: PublicKey, lamports = 1000) {
+    await send(
+      await compileV0([
+        SystemProgram.transfer({
+          fromPubkey: payer.publicKey,
+          toPubkey: pk,
+          lamports,
+        }),
+      ])
+    );
+  }
+
+  async function freezeWallet(o: {
+    wallet: PublicKey;
+    reason?: number;
+    ev: Buffer;
+    duration?: number;
+    disputeId?: Buffer;
+    r5Market?: number;
+    basis?: Buffer;
+    orderEnd?: number;
+    applicants: Keypair[];
+  }) {
+    const ix = await (program.methods as any)
+      .freeze(
+        o.reason ?? 1,
+        Array.from(o.ev),
+        new BN(o.duration ?? 0),
+        Array.from(o.disputeId ?? Buffer.alloc(32)),
+        o.r5Market ?? 0,
+        Array.from(o.basis ?? Buffer.alloc(32)),
+        new BN(o.orderEnd ?? 0)
+      )
+      .accountsPartial({
+        config,
+        wallet: o.wallet,
+        freezeState: pdaFreeze(o.wallet),
+        freezeEvidence: pdaFreezeEvidence(o.wallet, o.ev),
+        dispute: null,
+        payer: payer.publicKey,
+        systemProgram: SystemProgram.programId,
+        rent: SYSVAR_RENT_PUBKEY,
+      })
+      .remainingAccounts(
+        o.applicants.map((k) => ({
+          pubkey: k.publicKey,
+          isSigner: true,
+          isWritable: false,
+        }))
+      )
+      .instruction();
+    const tx = await compileV0([ix], o.applicants);
+    await send(tx);
+  }
+
+  it("Deposit: prefunded AccountState PDA is initialized safely (A5)", async () => {
+    const U = Keypair.generate();
+    const ata = ataOf(U.publicKey);
+    await send(await compileV0([createAtaIx(U.publicKey)]));
+    await send(await compileV0([SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: U.publicKey, lamports: 5_000_000 })]));
+    await mintTo(conn, payer, mint, ata, payer, 2_000_000);
+    const asPda = pdaAccountState(U.publicKey);
+    assert.isNull(await conn.getAccountInfo(asPda));
+    await prefundPda(asPda, 1000);
+    const preInfo = await conn.getAccountInfo(asPda);
+    assert.isNotNull(preInfo);
+    assert.equal(preInfo!.owner.toBase58(), SystemProgram.programId.toBase58());
+    assert.equal(preInfo!.data.length, 0);
+
+    const ix = await depositIx(U.publicKey, ata, 2_000_000);
+    const tx = await compileV0([ix], [U]);
+    for (const k of ix.keys) {
+      if (k.pubkey.equals(U.publicKey)) k.isSigner = true;
+    }
+    await send(tx);
+
+    const info = await conn.getAccountInfo(asPda);
+    assert.isNotNull(info);
+    assert.equal(info!.owner.toBase58(), program.programId.toBase58());
+    assert.equal(info!.data.length, 8 + 282);
+    assert.isAtLeast(
+      info!.lamports,
+      await conn.getMinimumBalanceForRentExemption(info!.data.length)
+    );
+    assert.deepEqual(
+      (await accountData(asPda, "account_state")).subarray(0, 8),
+      discOf("AccountState"),
+      "prefunded AccountState discriminator"
+    );
+    const st = await fetchAccountState(asPda);
+    assert.equal(st.version, 2);
+    assert.equal(st.bump, PublicKey.findProgramAddressSync([Buffer.from("account"), U.publicKey.toBuffer()], program.programId)[1]);
+    assert.equal(st.wallet.toBase58(), U.publicKey.toBase58());
+    assert.equal(st.seq.toNumber(), 1);
+    assert.equal(st.available.toNumber(), 2_000_000);
+    assert.equal(st.reserved.toNumber(), 0);
+  });
 
   it("Deposit: valid from ATA", async () => {
     const U = Keypair.generate();
@@ -6299,6 +6582,7 @@ describe("pulsar_settlement", () => {
         epochHead: EPOCH_HEAD_PDA,
         epochRecord: params.epochRecord,
         accountState: pdaAccountState(wallet.publicKey),
+        freezeState: pdaFreeze(wallet.publicKey),
         claim,
         vault,
         vaultAuthority,
@@ -6310,10 +6594,8 @@ describe("pulsar_settlement", () => {
         instructions: SYSVAR_INSTRUCTIONS,
       })
       .instruction();
-    for (const k of ix.keys) {
-      if (k.pubkey.equals(wallet.publicKey)) k.isSigner = true;
-    }
-    const tx = await compileV0([ix], [wallet, ...extraSigners]);
+    // A3: the wallet is not a signer. Only the payer/relayer signs.
+    const tx = await compileV0([ix], [...extraSigners]);
     return { ix, tx, claim };
   }
 
@@ -6336,8 +6618,9 @@ describe("pulsar_settlement", () => {
     assert.equal(cfgAfter.exitOpenedAt.toNumber(), 0);
   });
 
-  it("Phase2: valid exit pays available and preserves reserved", async () => {
+  it("Phase2: relayer-only exit pays available and preserves reserved", async () => {
     const w = Keypair.generate();
+    assert.notEqual(w.publicKey.toBase58(), payer.publicKey.toBase58());
     await fundPlayer(w, 100000);
     // set reserved to 25000 via test helper
     await setAccountReserved(w.publicKey, 25000);
@@ -6347,6 +6630,8 @@ describe("pulsar_settlement", () => {
     await setExitMode(true);
     const rec = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
     const { tx, claim } = await exitCall(w, { available: 100000, reserved: 25000, seq: 1, epoch, epochRecord: rec, destination: ataOf(w.publicKey) });
+    // A3: only the relayer/payer signs; the wallet key does not sign.
+    assert.equal(tx.message.header.numRequiredSignatures, 1, "exit must require only the payer signature");
     await send(tx);
     const stAfter = await fetchAccountState(pdaAccountState(w.publicKey));
     assert.equal(stAfter.available.toNumber(), 0);
@@ -6355,25 +6640,42 @@ describe("pulsar_settlement", () => {
     assert.isNotNull(clInfo);
   });
 
-  it("Freeze: active AccountState freeze prevents exit", async () => {
+  it("Freeze: real active risk hold prevents exit", async () => {
     const activeKp = Keypair.fromSeed(Buffer.alloc(32, 0x51));
+    const fsInfo = await conn.getAccountInfo(pdaFreeze(activeKp.publicKey));
+    assert.isNotNull(fsInfo, "real FreezeState must exist");
     const { epoch } = await anchorOne(activeKp, 5_000_000, 0, 2);
     await setExitMode(true);
     const rec = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
-    const { tx } = await exitCall(activeKp, { available: 5_000_000, reserved: 0, seq: 2, epoch, epochRecord: rec });
+    const { tx, claim } = await exitCall(activeKp, { available: 5_000_000, reserved: 0, seq: 2, epoch, epochRecord: rec });
     const val = await simulate(tx);
     const logs = (val.logs ?? []).join("\n");
     assert.isNotNull(val.err, `expected failure. logs:\n${logs}`);
     const ce = decodeCustom(val.err);
     assert.equal(ce?.name, "Frozen");
+    assert.isNull(await conn.getAccountInfo(claim), "no claim on blocked exit");
   });
 
-  it("Freeze: expired AccountState freeze allows exit", async () => {
+  it("Freeze: payout allowed after real hold expiry on exit", async () => {
     const expiredKp = Keypair.fromSeed(Buffer.alloc(32, 0x52));
+    const fsInfo = await conn.getAccountInfo(pdaFreeze(expiredKp.publicKey));
+    assert.isNotNull(fsInfo, "real FreezeState must exist");
     const { epoch } = await anchorOne(expiredKp, 5_000_000, 0, 2);
     await setExitMode(true);
     const rec = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
     const { tx } = await exitCall(expiredKp, { available: 5_000_000, reserved: 0, seq: 2, epoch, epochRecord: rec });
+    const sig = await send(tx);
+    assert.isNotNull(sig);
+  });
+
+  it("Freeze: absent FreezeState allows exit (inactive behavior)", async () => {
+    const w = Keypair.generate();
+    await fundPlayer(w, 100000);
+    assert.isNull(await conn.getAccountInfo(pdaFreeze(w.publicKey)), "no FreezeState for this wallet");
+    const { epoch } = await anchorOne(w, 100000, 0, 1);
+    await setExitMode(true);
+    const rec = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
+    const { tx } = await exitCall(w, { available: 100000, reserved: 0, seq: 1, epoch, epochRecord: rec });
     const sig = await send(tx);
     assert.isNotNull(sig);
   });
@@ -6416,6 +6718,25 @@ describe("pulsar_settlement", () => {
     const val = await simulate(tx);
     assert.isNotNull(val.err);
     assert.equal(decodeCustom(val.err)?.name, "LeafStateMismatch");
+  });
+
+  it("Phase2: future leaf_seq with higher leaf_available is rejected with E40 (A2)", async () => {
+    const w = Keypair.generate();
+    await fundPlayer(w, 100000);
+    const stBefore = await fetchAccountState(pdaAccountState(w.publicKey));
+    assert.equal(stBefore.seq.toNumber(), 1);
+    // Leaf claims seq 2 (future) and available 200000 (higher than state).
+    const { epoch } = await anchorOne(w, 200000, 0, 2);
+    await setExitMode(true);
+    const rec = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
+    const { tx, claim } = await exitCall(w, { available: 200000, reserved: 0, seq: 2, epoch, epochRecord: rec });
+    const val = await simulate(tx);
+    assert.isNotNull(val.err, "future leaf_seq must be rejected even with higher available");
+    assert.equal(decodeCustom(val.err)?.name, "LeafStateMismatch");
+    const stAfter = await fetchAccountState(pdaAccountState(w.publicKey));
+    assert.equal(stAfter.available.toNumber(), stBefore.available.toNumber());
+    assert.equal(stAfter.seq.toNumber(), stBefore.seq.toNumber());
+    assert.isNull(await conn.getAccountInfo(claim), "no claim for rejected future leaf");
   });
 
   it("Phase2: equal sequence mismatch rejected", async () => {

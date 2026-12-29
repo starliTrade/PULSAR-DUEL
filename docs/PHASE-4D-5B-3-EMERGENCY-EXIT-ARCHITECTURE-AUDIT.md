@@ -1,5 +1,11 @@
 # Phase 4D-5B-3 — Emergency Exit Architecture Audit and Implementation-Ready Specification
 
+> **Historical report — partly superseded.** Preserved as evidence. The
+> Fresh Branch was removed (`leaf_seq > state.seq` fails E40); exit is
+> permissionless; the credit prefix was removed; freeze, release and exit now
+> exist on-chain. See `docs/PHASE-4D-5B-3R2-SNAPSHOT-SEQUENCE-CONSISTENCY-AUDIT.md`,
+> the current specifications and source.
+
 Status: **design and documentation only**. This document does not change
 production code, tests, account layouts, PDA seeds, constants, configuration or
 contract behavior. It is not a security approval and not permission to deploy or

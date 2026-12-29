@@ -1538,4 +1538,410 @@ describe("freeze_lifecycle", () => {
       assert.isNull(await rawAccount(accountStatePda(wallet)));
     });
   });
+
+  // ---------- Release instructions (A4) ----------
+
+  describe("release instructions", () => {
+    const ZERO_HASH = Buffer.alloc(32, 0);
+
+    async function releaseRisk(signer: Keypair, wallet: PublicKey, reason: Buffer) {
+      return (program.methods as any)
+        .releaseRisk(Array.from(reason))
+        .accountsPartial({
+          signer: signer.publicKey,
+          config,
+          freezeState: freezePda(wallet),
+        })
+        .signers([signer])
+        .rpc();
+    }
+
+    async function releaseR5Auto(payerKp: Keypair, wallet: PublicKey) {
+      return (program.methods as any)
+        .releaseR5Auto()
+        .accountsPartial({
+          payer: payerKp.publicKey,
+          config,
+          freezeState: freezePda(wallet),
+        })
+        .signers([payerKp])
+        .rpc();
+    }
+
+    async function releaseR5Doc(
+      s1: Keypair,
+      s2: Keypair,
+      reviewer: Keypair,
+      wallet: PublicKey,
+      doc: Buffer
+    ) {
+      return (program.methods as any)
+        .releaseR5Document(Array.from(doc))
+        .accountsPartial({
+          firstSigner: s1.publicKey,
+          secondSigner: s2.publicKey,
+          legalReviewer: reviewer.publicKey,
+          payer: payer.publicKey,
+          config,
+          freezeState: freezePda(wallet),
+        })
+        .signers([s1, s2, reviewer])
+        .rpc();
+    }
+
+    async function expectReleaseFailure(
+      fn: () => Promise<any>,
+      wallet: PublicKey,
+      expected: string
+    ) {
+      const before = await rawAccount(freezePda(wallet));
+      let caught: any = null;
+      try {
+        await fn();
+      } catch (e) {
+        caught = e;
+      }
+      assert.isNotNull(caught, `expected release failure ${expected}`);
+      assert.equal(errName(caught), expected);
+      assert.deepEqual(
+        await rawAccount(freezePda(wallet)),
+        before,
+        "FreezeState must be unchanged on failed release"
+      );
+    }
+
+    it("release_risk: applicant needs a reason while active; another active signer releases with zero hash", async () => {
+      const wallet = Keypair.generate().publicKey;
+      const ev = hash(0xe1);
+      await freezeTx({
+        wallet,
+        reason: 2,
+        ev,
+        duration: 3600,
+        applicants: [signers[0]],
+      });
+      await expectReleaseFailure(
+        () => releaseRisk(signers[0], wallet, ZERO_HASH),
+        wallet,
+        "ReleaseReasonRequired"
+      );
+      const sig = await releaseRisk(signers[0], wallet, hash(0xe2));
+      const st = await fetchState(wallet);
+      assert.isNotNull(st);
+      assert.equal(st!.freezeKind, 0);
+      assert.equal(st!.reasonCode, 0);
+      assert.equal(st!.frozenBy.toBase58(), PublicKey.default.toBase58());
+      assert.equal(st!.frozenUntil.toString(), "0");
+      assert.equal(st!.orderEnd.toString(), "0");
+      assert.equal(st!.riskCount, 1, "risk_freeze_count is preserved");
+      assert.equal(st!.lastRiskFreezeBy.toBase58(), signers[0].publicKey.toBase58());
+      assert.isTrue(BigInt(st!.riskTotal.toString()) <= 3600n);
+      assert.isTrue(st!.lastFreezeEnd > 0n, "last_freeze_end_ts updated on active release");
+      const evt = await eventFromSig(sig, "releaseEvent");
+      assert.isNotNull(evt, "ReleaseEvent must be emitted");
+      assert.equal(evt.wallet.toBase58(), wallet.toBase58());
+      assert.equal(evt.freezeKind, 1);
+      assert.deepEqual(Array.from(evt.liftDocHash), Array.from(hash(0xe2)));
+      // Replay/duplicate release fails with E58.
+      await expectReleaseFailure(
+        () => releaseRisk(signers[1], wallet, ZERO_HASH),
+        wallet,
+        "NoMatchingHold"
+      );
+
+      // Another active signer may release with a zero reason hash.
+      const wallet2 = Keypair.generate().publicKey;
+      await freezeTx({
+        wallet: wallet2,
+        reason: 3,
+        ev: hash(0xe3),
+        duration: 3600,
+        applicants: [signers[0]],
+      });
+      await releaseRisk(signers[1], wallet2, ZERO_HASH);
+      const st2 = await fetchState(wallet2);
+      assert.isNotNull(st2);
+      assert.equal(st2!.freezeKind, 0);
+      assert.equal(st2!.riskCount, 1);
+
+      // Unauthorized signer is rejected and leaves the hold unchanged.
+      const wallet3 = Keypair.generate().publicKey;
+      await freezeTx({
+        wallet: wallet3,
+        reason: 1,
+        ev: hash(0xe4),
+        duration: 3600,
+        applicants: [signers[0]],
+      });
+      await expectReleaseFailure(
+        () => releaseRisk(unauthorized, wallet3, hash(0xe5)),
+        wallet3,
+        "Unauthorized"
+      );
+      assert.equal((await fetchState(wallet3))!.freezeKind, 1);
+
+      // release_risk rejects an R5 hold with E58.
+      const r5Wallet = Keypair.generate().publicKey;
+      await freezeTx({
+        wallet: r5Wallet,
+        reason: 5,
+        ev: hash(0xe6),
+        duration: 0,
+        r5Market: 1,
+        basis: hash(0xe7),
+        orderEnd: 0,
+        applicants: [signers[0]],
+      });
+      await expectReleaseFailure(
+        () => releaseRisk(signers[1], r5Wallet, ZERO_HASH),
+        r5Wallet,
+        "NoMatchingHold"
+      );
+    });
+
+    it("release_risk: expired hold releases without reason and does not change risk time", async () => {
+      const wallet = Keypair.generate().publicKey;
+      await freezeTx({
+        wallet,
+        reason: 1,
+        ev: hash(0xe8),
+        duration: 1,
+        applicants: [signers[0]],
+      });
+      await sleep(2200);
+      const before = await fetchState(wallet);
+      assert.isNotNull(before);
+      await releaseRisk(signers[0], wallet, ZERO_HASH);
+      const after = await fetchState(wallet);
+      assert.isNotNull(after);
+      assert.equal(after!.freezeKind, 0);
+      assert.equal(after!.riskTotal.toString(), before!.riskTotal.toString());
+      assert.equal(after!.lastFreezeEnd.toString(), before!.lastFreezeEnd.toString());
+      assert.equal(after!.riskCount, before!.riskCount);
+    });
+
+    it("release_risk: accepts a previous signer during the overlap", async () => {
+      const wallet = Keypair.generate().publicKey;
+      const now = await chainNow();
+      await setPrevious(previousSet, now + 3600);
+      try {
+        await freezeTx({
+          wallet,
+          reason: 1,
+          ev: hash(0xe9),
+          duration: 3600,
+          applicants: [previousSet[0]],
+        });
+        await releaseRisk(previousSet[1], wallet, ZERO_HASH);
+        assert.equal((await fetchState(wallet))!.freezeKind, 0);
+      } finally {
+        await resetPrevious();
+      }
+    });
+
+    it("release_r5_auto: releases finite R5 only after order_end, permissionlessly; replay fails E58", async () => {
+      const wallet = Keypair.generate().publicKey;
+      const basis = hash(0xf2);
+      const orderEnd = (await chainNow()) + 2;
+      await freezeTx({
+        wallet,
+        reason: 5,
+        ev: hash(0xf1),
+        duration: 0,
+        r5Market: 4,
+        basis,
+        orderEnd,
+        applicants: [signers[0]],
+      });
+      // Before order_end: E58, state unchanged. The caller is an arbitrary
+      // funded outsider (payer), which shows the instruction is permissionless.
+      await expectReleaseFailure(
+        () => releaseR5Auto(unauthorized, wallet),
+        wallet,
+        "NoMatchingHold"
+      );
+      await sleep(3200);
+      const sig = await releaseR5Auto(unauthorized, wallet);
+      const st = await fetchState(wallet);
+      assert.isNotNull(st);
+      assert.equal(st!.freezeKind, 0);
+      assert.equal(st!.reasonCode, 0);
+      assert.equal(st!.orderEnd.toString(), "0");
+      assert.equal(st!.basisDocHash.toString("hex"), ZERO_HASH.toString("hex"));
+      assert.equal(st!.r5Market, 0);
+      assert.equal(st!.riskCount, 0);
+      assert.equal(st!.riskTotal.toString(), "0");
+      assert.equal(st!.disputeId.toString("hex"), ZERO.toString("hex"));
+      const evt = await eventFromSig(sig, "releaseEvent");
+      assert.isNotNull(evt, "ReleaseEvent must be emitted");
+      assert.equal(evt.freezeKind, 2);
+      assert.deepEqual(Array.from(evt.liftDocHash), Array.from(ZERO_HASH));
+      // Replay after release fails with E58.
+      await expectReleaseFailure(
+        () => releaseR5Auto(unauthorized, wallet),
+        wallet,
+        "NoMatchingHold"
+      );
+
+      // Indefinite R5 never auto-releases.
+      const indefinite = Keypair.generate().publicKey;
+      await freezeTx({
+        wallet: indefinite,
+        reason: 5,
+        ev: hash(0xf3),
+        duration: 0,
+        r5Market: 5,
+        basis: hash(0xf4),
+        orderEnd: 0,
+        applicants: [signers[0]],
+      });
+      await expectReleaseFailure(
+        () => releaseR5Auto(unauthorized, indefinite),
+        indefinite,
+        "NoMatchingHold"
+      );
+
+      // A risk hold is not an R5 hold.
+      const riskWallet = Keypair.generate().publicKey;
+      await freezeTx({
+        wallet: riskWallet,
+        reason: 1,
+        ev: hash(0xf5),
+        duration: 3600,
+        applicants: [signers[0]],
+      });
+      await expectReleaseFailure(
+        () => releaseR5Auto(unauthorized, riskWallet),
+        riskWallet,
+        "NoMatchingHold"
+      );
+    });
+
+    it("release_r5_document: releases an active indefinite R5 with two signers and the primary reviewer", async () => {
+      const wallet = Keypair.generate().publicKey;
+      const basis = hash(0xa1);
+      await freezeTx({
+        wallet,
+        reason: 5,
+        ev: hash(0xa2),
+        duration: 0,
+        r5Market: 3,
+        basis,
+        orderEnd: 0,
+        applicants: [signers[0]],
+      });
+      const doc = hash(0xa3);
+
+      // Invalid reviewer.
+      await expectReleaseFailure(
+        () => releaseR5Doc(signers[0], signers[1], admins[0], wallet, doc),
+        wallet,
+        "R5LiftDocInvalid"
+      );
+      // Zero lift hash and lift hash equal to the basis document.
+      await expectReleaseFailure(
+        () => releaseR5Doc(signers[0], signers[1], legalReviewer, wallet, ZERO_HASH),
+        wallet,
+        "R5LiftDocInvalid"
+      );
+      await expectReleaseFailure(
+        () => releaseR5Doc(signers[0], signers[1], legalReviewer, wallet, basis),
+        wallet,
+        "R5LiftDocInvalid"
+      );
+      // Single signer (same key twice), unauthorized second signer, and
+      // guardian/admin are rejected by the signer-set policy.
+      await expectReleaseFailure(
+        () => releaseR5Doc(signers[0], signers[0], legalReviewer, wallet, doc),
+        wallet,
+        "R5LiftSigners"
+      );
+      await expectReleaseFailure(
+        () => releaseR5Doc(signers[0], unauthorized, legalReviewer, wallet, doc),
+        wallet,
+        "R5LiftSigners"
+      );
+      await expectReleaseFailure(
+        () => releaseR5Doc(guardian, signers[1], legalReviewer, wallet, doc),
+        wallet,
+        "R5LiftSigners"
+      );
+
+      // Valid documented lift of an indefinite hold.
+      const sig = await releaseR5Doc(signers[0], signers[1], legalReviewer, wallet, doc);
+      const st = await fetchState(wallet);
+      assert.isNotNull(st);
+      assert.equal(st!.freezeKind, 0);
+      assert.equal(st!.reasonCode, 0);
+      assert.equal(st!.orderEnd.toString(), "0");
+      assert.equal(st!.basisDocHash.toString("hex"), ZERO_HASH.toString("hex"));
+      assert.equal(st!.r5Market, 0);
+      assert.equal(st!.riskCount, 0);
+      assert.equal(st!.riskTotal.toString(), "0");
+      const evt = await eventFromSig(sig, "releaseEvent");
+      assert.isNotNull(evt, "ReleaseEvent must be emitted");
+      assert.equal(evt.wallet.toBase58(), wallet.toBase58());
+      assert.equal(evt.freezeKind, 2);
+      assert.deepEqual(Array.from(evt.liftDocHash), Array.from(doc));
+      // Duplicate release fails with E58.
+      await expectReleaseFailure(
+        () => releaseR5Doc(signers[0], signers[1], legalReviewer, wallet, hash(0xa4)),
+        wallet,
+        "NoMatchingHold"
+      );
+    });
+
+    it("release_r5_document: backup reviewer works; expired R5 rejects document release with E58", async () => {
+      const wallet = Keypair.generate().publicKey;
+      await freezeTx({
+        wallet,
+        reason: 5,
+        ev: hash(0xb1),
+        duration: 0,
+        r5Market: 6,
+        basis: hash(0xb2),
+        orderEnd: 0,
+        applicants: [guardian],
+      });
+      const doc = hash(0xb3);
+      await releaseR5Doc(signers[0], signers[1], legalReviewerBackup, wallet, doc);
+      assert.equal((await fetchState(wallet))!.freezeKind, 0);
+
+      // Finite R5 that has already expired: document release is E58; the
+      // automatic release path is the only valid path.
+      const expiredWallet = Keypair.generate().publicKey;
+      const orderEnd = (await chainNow()) + 2;
+      await freezeTx({
+        wallet: expiredWallet,
+        reason: 5,
+        ev: hash(0xb4),
+        duration: 0,
+        r5Market: 6,
+        basis: hash(0xb5),
+        orderEnd,
+        applicants: [signers[0]],
+      });
+      await sleep(3200);
+      await expectReleaseFailure(
+        () => releaseR5Doc(signers[0], signers[1], legalReviewer, expiredWallet, hash(0xb6)),
+        expiredWallet,
+        "NoMatchingHold"
+      );
+
+      // release_r5_document rejects a risk hold with E58.
+      const riskWallet = Keypair.generate().publicKey;
+      await freezeTx({
+        wallet: riskWallet,
+        reason: 1,
+        ev: hash(0xb7),
+        duration: 3600,
+        applicants: [signers[0]],
+      });
+      await expectReleaseFailure(
+        () => releaseR5Doc(signers[0], signers[1], legalReviewer, riskWallet, hash(0xb8)),
+        riskWallet,
+        "NoMatchingHold"
+      );
+    });
+  });
 });

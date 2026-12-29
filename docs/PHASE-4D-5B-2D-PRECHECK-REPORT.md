@@ -1,5 +1,10 @@
 # Phase 4D-5B-2D-PRECHECK — Epoch Anchoring Specification Consistency Lock
 
+> **Historical report.** Preserved as evidence for the commit named below.
+> Statements that exit/freeze/release or epoch anchoring are not implemented
+> describe that commit. Those instructions now exist; see the current
+> specifications and source.
+
 ## 1. Branch and HEAD
 
 - Branch: `verify/phase-4d-4-audit`

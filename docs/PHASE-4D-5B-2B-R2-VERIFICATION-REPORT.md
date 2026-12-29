@@ -1,5 +1,11 @@
 # Phase 4D-5B-2B-R2 Targeted Verification / Security Audit — Final Report
 
+> **Historical report.** Preserved as evidence for the commit named below. It
+> records the source at that time (Config payload 743 bytes; AccountState
+> freeze fixtures). Current HEAD enforces holds from `FreezeState` and uses
+> Config 775 bytes with `legal_reviewer_backup`; see the current specifications
+> and source.
+
 ## Summary
 
 - **Branch:** `verify/phase-4d-4-audit`

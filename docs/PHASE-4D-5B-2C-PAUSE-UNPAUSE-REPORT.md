@@ -1,5 +1,10 @@
 # Phase 4D-5B-2C — Pause / Unpause Authorization Report
 
+> **Historical report.** Preserved as evidence for the commit named below.
+> Statements that freeze/release, epoch anchoring or emergency exit are not
+> implemented describe that commit. Those instructions now exist; see the
+> current specifications and source.
+
 ## 1. Branch and HEAD
 
 - Branch: `verify/phase-4d-4-audit`

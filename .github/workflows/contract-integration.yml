@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
+      - main
       - "freebuff/a15535db1bcb9f90f34f30d5"
       - "verify/phase-4d-4-audit"
   pull_request:
@@ -203,12 +204,6 @@ jobs:
           export ANCHOR_PROVIDER_URL=http://127.0.0.1:8899
           export ANCHOR_WALLET="$HOME/.config/solana/id.json"
           npx ts-mocha -p ./tsconfig.contract.json -t 1000000 tests/contract/dispute_lifecycle.ts
-
-      - name: Stop local validator (pass 4)
-        if: always()
-        run: |
-          if [ -f validator.pid ]; then kill $(cat validator.pid) 2>/dev/null || true; fi
-          wait $(cat validator.pid) 2>/dev/null || true
 
       - name: Stop local validator (pass 4)
         if: always()

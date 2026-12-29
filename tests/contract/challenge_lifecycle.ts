@@ -4,6 +4,7 @@ import type { PulsarSettlement } from "../../target/types/pulsar_settlement";
 import { Connection, Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID, createMint } from "@solana/spl-token";
 import { assert } from "chai";
+import { createHash } from "crypto";
 
 const BPF_LOADER_UPGRADEABLE_PROGRAM_ID = new PublicKey(
   "BPFLoaderUpgradeab1e11111111111111111111111"
@@ -171,6 +172,22 @@ describe("challenge_lifecycle", () => {
     const asA0 = await fetchAccountState(pdaAccountState(playerA.publicKey));
     const asB0 = await fetchAccountState(pdaAccountState(playerB.publicKey));
 
+    // A5: prefund the cancellation request PDA before first creation.
+    assert.isNull(await conn.getAccountInfo(cancelPk), "cancel request PDA must not exist yet");
+    await provider.sendAndConfirm(
+      new anchor.web3.Transaction().add(
+        SystemProgram.transfer({
+          fromPubkey: payer.publicKey,
+          toPubkey: cancelPk,
+          lamports: 1000,
+        })
+      )
+    );
+    const cancelPre = await conn.getAccountInfo(cancelPk);
+    assert.isNotNull(cancelPre);
+    assert.equal(cancelPre!.owner.toBase58(), SystemProgram.programId.toBase58());
+    assert.equal(cancelPre!.data.length, 0);
+
     await (program.methods as any)
       .requestCancelMatch(Array.from(oldMatchId) as any)
       .accountsPartial({
@@ -183,6 +200,25 @@ describe("challenge_lifecycle", () => {
       })
       .signers([playerA])
       .rpc();
+
+    // Prefunded cancellation request is initialized with the exact layout.
+    const cancelInfo = await conn.getAccountInfo(cancelPk);
+    assert.isNotNull(cancelInfo);
+    assert.equal(cancelInfo!.owner.toBase58(), program.programId.toBase58());
+    assert.equal(cancelInfo!.data.length, 8 + 83);
+    assert.isAtLeast(
+      cancelInfo!.lamports,
+      await conn.getMinimumBalanceForRentExemption(cancelInfo!.data.length)
+    );
+    assert.deepEqual(
+      Buffer.from(cancelInfo!.data.subarray(0, 8)),
+      createHash("sha256").update("account:MatchCancellation").digest().subarray(0, 8),
+      "prefunded MatchCancellation discriminator"
+    );
+    const cancelAcc = (await fetchCancel(cancelPk))!;
+    assert.equal(cancelAcc.version, 1);
+    assert.equal(cancelAcc.requester.toBase58(), playerA.publicKey.toBase58());
+    assert.equal(cancelAcc.disputed, 0);
 
     await (program.methods as any)
       .disputeCancelMatch(Array.from(oldMatchId) as any)

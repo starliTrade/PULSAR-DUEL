@@ -247,9 +247,9 @@ account type; it is not a comparison against one global value.
 | `MatchEscrow.version` | Account layout version | `1` (lib.rs 1127) | MatchEscrow (4.5.2) | Match escrow layout version. |
 | `FeeLiability.version` | Account layout version | `1` (lib.rs 1355) | FeeLiability (4.5.3) | Fee liability layout version. |
 | `MatchSettlement.version` | Account layout version | `1` (lib.rs 427) | MatchSettlement (4.5.1) | Legacy match settlement layout version. |
-| `FreezeState.version` | Account layout version (target) | Not implemented in source | FreezeState (4.6.1) | Target new account; version 1. |
-| `FreezeEvidence.version` | Account layout version (target) | Not implemented in source | FreezeEvidence (4.6) | Target new account; version 1. |
-| `Dispute.version` | Account layout version (target) | Not implemented in source | Dispute (4.7) | Target new account; version 1. |
+| `FreezeState.version` | Account layout version | `1` (implemented) | FreezeState (4.6.1) | Account layout version 1. |
+| `FreezeEvidence.version` | Account layout version | `1` (implemented) | FreezeEvidence (4.6) | Account layout version 1. |
+| `Dispute.version` | Account layout version | `1` (implemented) | Dispute (4.7) | Account layout version 1. |
 | receipt `receipt_version` | Wire format version | `1` (lib.rs 2326+; `require!(receipt_version == 1)`) | Receipt body (7.6) | Receipt wire format version; E23 (`BadReceiptVersion`). |
 | withdraw message prefix | Wire format version | `"pulsar-withdraw-v1"` (lib.rs 2326+) | Withdraw message (7.6) | Message prefix carries the format version; there is no numeric field. Option B keeps this prefix. |
 | `Config.signer_set_version` | Signer-set generation | `1` at init (lib.rs 158) | Config (4.1) | Current signer set generation. Not a layout version. |
@@ -323,10 +323,10 @@ One account for the life of the program.
 #### 4.1.1 Current source Config (implemented)
 
 The table below is reconstructed field-for-field from the current Rust source
-(`programs/pulsar_settlement/src/lib.rs`, struct `Config` at lines 2062–2095,
-`impl Config { SIZE = 743 }` at lines 2096–2098). It is the implemented
-schema. Offsets are byte offsets inside the borsh payload, after the 8-byte
-Anchor discriminator. Sizes are individual field sizes.
+(`programs/pulsar_settlement/src/lib.rs`, struct `Config`, `impl Config {
+SIZE = 775 }`). It is the implemented schema. Offsets are byte offsets inside
+the borsh payload, after the 8-byte Anchor discriminator. Sizes are individual
+field sizes.
 
 | # | Field | Type | Offset | Size | Notes |
 |---:|---|---|---:|---:|---|
@@ -362,9 +362,11 @@ Anchor discriminator. Sizes are individual field sizes.
 | 30 | `pending_admin_eta_ts` | i64 | 719 | 8 | `0` when none; Unix seconds |
 | 31 | `pending_admin_expiry_ts` | i64 | 727 | 8 | `0` when none; Unix seconds |
 | 32 | `fee_liabilities` | u64 | 735 | 8 | Cumulative platform fee liability in micro-USDC |
+| 33 | `legal_reviewer_backup` | Pubkey | 743 | 32 | Pre-authorized backup legal reviewer with the same R5 lift power as `legal_reviewer` |
 
-Payload size: `743` bytes (`Config::SIZE = 743`; test at lib.rs 27–30).
-Allocation size: `8 + 743 = 751` bytes (`space = 8 + Config::SIZE` at lib.rs 1882).
+Payload size: `775` bytes (`Config::SIZE = 775`; Rust unit test
+`config_v2_size_is_775`).
+Allocation size: `8 + 775 = 783` bytes (`space = 8 + Config::SIZE`).
 Anchor account space is allocated as `8 + Config::SIZE`; the 8 bytes are the
 Anchor discriminator, which is not part of `Config::SIZE`.
 
@@ -389,6 +391,7 @@ Initialization values in the current source (`initialize`, lib.rs 43–190):
 | `admin_keys` | argument `admin_keys` | 163 |
 | `guardian` | argument `guardian` | 164 |
 | `legal_reviewer` | argument `legal_reviewer` | 165 |
+| `legal_reviewer_backup` | argument `legal_reviewer_backup` (stored at the end of `Config`; offset 743) | initialize argument |
 | `paused` | `false` | 166 |
 | `exit_mode` | `false` | 167 |
 | `exit_opened_at` | `0` | 168 |
@@ -405,22 +408,17 @@ Initialization values in the current source (`initialize`, lib.rs 43–190):
 | `pending_admin_expiry_ts` | `0` | 179 |
 | `fee_liabilities` | `0` | 180 |
 
-#### 4.1.2 Target v1 Config delta (not implemented)
+#### 4.1.2 Target v1 Config delta (implemented)
 
-The target v1 design adds one field that is absent from the current source:
-
-| Target addition | Type | Source status | If appended to the source layout | Required work |
-|---|---|---|---|---|
-| `legal_reviewer_backup` | Pubkey | Not in source; source has only `legal_reviewer` | `+32` bytes: `775` payload, `783` allocation | Add the field to the `Config` struct; choose and document its offset; add it to `initialize` and admin action type 4; regenerate IDL/client; add migration and tests. Placement must be decided explicitly; appending minimizes offset churn. |
-
-The current source does not implement `legal_reviewer_backup`, and the source
-`initialize` signature does not accept it or `signer_overlap_secs`
-(source signature: `domain`, `signers`, `admin_keys`, `guardian`,
-`legal_reviewer`, `exit_delay_secs`, `admin_timelock_secs`).
-
-The source hard-codes `signer_overlap_secs = 86_400` (lib.rs 173), while the
-target specification requires it as an initialized parameter with positive
-validation. Closing that difference is implementation work.
+`legal_reviewer_backup` is implemented. It is appended as the last field of
+`Config` (payload offset 743, 32 bytes), giving `Config::SIZE = 775` and an
+allocation of `8 + 775 = 783` bytes. `initialize` accepts it after
+`legal_reviewer` and requires it to be non-zero and disjoint from all other
+role keys (signature: `domain`, `signers`, `admin_keys`, `guardian`,
+`legal_reviewer`, `legal_reviewer_backup`, `exit_delay_secs`,
+`admin_timelock_secs`). The primary and backup keys have the same R5 lift
+power (Section 7.10). `signer_overlap_secs` stays hard-coded to `86_400` at
+initialization and is not an `initialize` argument.
 
 The program does not store thresholds in Config. They are constants:
 `SIGNER_THRESHOLD = 2` and `ADMIN_THRESHOLD = 3`.
@@ -1122,9 +1120,11 @@ transition. A receipt may list one or two payouts. Each call pays the payout
 whose payee is the wallet account.
 
 Accounts: payer signer, config, wallet account (read-only; must be signer for
-`kind = withdrawal`), account state (mutable; must already exist), claim PDA
-(created), vault, vault authority, destination USDC associated token account,
-SPL Token program, system program, rent sysvar, Instructions sysvar.
+`kind = withdrawal`), account state (mutable; must already exist), freeze
+state PDA `["freeze", wallet]` (read-only; the caller always supplies it, and
+an absent/empty account means no hold), claim PDA (created), vault, vault
+authority, destination USDC associated token account, SPL Token program,
+system program, rent sysvar, Instructions sysvar.
 
 Data: `auth_ix_index u8`.
 
@@ -1162,11 +1162,11 @@ four legacy credit-prefix fields and can create an account; the target
 rejects the message with E24 and parses no further fields. No independently
 verified byte-level incompatibility exists for `credit_flag == 0`.
 
-**Current source behavior (implementation gap).** The source accepts both
-flags: `credit_flag == 0` takes the normal withdrawal path; `credit_flag == 1`
-parses four `u64` credit-prefix fields, may create `AccountState`, applies
-credit checks and links the credit state to the withdrawal state. The source
-also accepts receipt `kind = 0` in all builds.
+**Current source status (implemented).** `withdraw` accepts only
+`credit_flag == 0`; any non-zero value fails E24. It never parses credit-prefix
+fields, accepts only receipt `kind == 1` (E24 otherwise), requires an existing
+`AccountState`, and checks active holds from the canonical `FreezeState` PDA.
+Historical regression coverage for kind 0 is not reachable in production.
 
 **Target v1 behavior.** `pulsar-withdraw-v1` is preserved, including
 `credit_flag`; only `credit_flag == 0` is accepted; non-zero values are
