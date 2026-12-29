@@ -179,7 +179,7 @@ describe("challenge_lifecycle", () => {
         SystemProgram.transfer({
           fromPubkey: payer.publicKey,
           toPubkey: cancelPk,
-          lamports: 1000,
+          lamports: 1_000_000,
         })
       )
     );
