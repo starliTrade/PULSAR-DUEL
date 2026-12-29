@@ -3,7 +3,7 @@
 ## 1. Starting and ending HEAD
 
 - Starting HEAD: `4899e2e64f18e8ae61524a52c0006d5d78d35243` (CI run 72, success).
-- Ending HEAD: `595e4d8a1145fc0b8a093e91591a8ca8b7593dae` (fast-forwarded from `9da3dea`; the documentation commit `595e4d8` is byte-identical to the prior local working-tree changes).
+- Ending HEAD: `dfbb91f` (this remediation commit; fast-forwarded from `9da3dea` to `595e4d8`, then added D17 test + docs).
 - Prior report claimed unchanged HEAD `9da3dea`; that was inaccurate. The prior remediation pass committed the same four documentation files as `595e4d8` and pushed them to origin, then reset the local HEAD to `9da3dea`, leaving the changes unstaged. This pass fast-forwards to `595e4d8` and adds the D17 integration test plus this evidence update.
 
 ## 2. Changed-file list and diff summary
