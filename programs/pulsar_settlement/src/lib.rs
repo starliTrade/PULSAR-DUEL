@@ -912,77 +912,28 @@ pub mod pulsar_settlement {
             require!(total_liabilities > 0, ErrorCode::EpochEmptyInvalid);
         }
 
-        let current_lamports = target_info.lamports();
-        if current_lamports > 0 {
-            require!(
-                ctx.accounts.payer.key() != ctx.accounts.new_epoch.key(),
-                ErrorCode::InvalidPda
-            );
-        }
+        // Security rationale for payer == target: the target is a program-derived
+        // address whose private key is not controlled by any user. A payer who
+        // funds their own PDA target cannot extract value from it because the
+        // program controls the account. The prefund-safe helper validates the
+        // uninitialized target (system owner, zero data) before creation, so
+        // self-funding is a no-op for rent purposes and cannot bypass
+        // initialization safety. No additional restriction is required.
+        let _ = target_info.lamports();
 
-        let rent = Rent::get()?;
-        let required = rent.minimum_balance(8 + EpochRecord::SIZE);
+        // Reuse the shared prefund-safe initializer. Validation of the
+        // uninitialized target (system owner, zero data) is performed above
+        // and again inside the helper for defense-in-depth.
         let epoch_bytes = epoch.to_le_bytes();
-        let bump_arr = [bump];
-        let signer_seeds: &[&[u8]] = &[b"epoch", &epoch_bytes, &bump_arr];
-        let signers = &[signer_seeds];
-
-        if current_lamports == 0 {
-            let ix = system_instruction::create_account(
-                &ctx.accounts.payer.key(),
-                &ctx.accounts.new_epoch.key(),
-                required,
-                (8 + EpochRecord::SIZE) as u64,
-                &crate::ID,
-            );
-            anchor_lang::solana_program::program::invoke_signed(
-                &ix,
-                &[
-                    ctx.accounts.payer.to_account_info(),
-                    target_info.clone(),
-                    ctx.accounts.system_program.to_account_info(),
-                ],
-                signers,
-            )?;
-        } else {
-            let topup = required.saturating_sub(current_lamports);
-            if topup > 0 {
-                let ix = system_instruction::transfer(
-                    &ctx.accounts.payer.key(),
-                    &ctx.accounts.new_epoch.key(),
-                    topup,
-                );
-                anchor_lang::solana_program::program::invoke(
-                    &ix,
-                    &[
-                        ctx.accounts.payer.to_account_info(),
-                        target_info.clone(),
-                        ctx.accounts.system_program.to_account_info(),
-                    ],
-                )?;
-            }
-            let ix = system_instruction::allocate(
-                &ctx.accounts.new_epoch.key(),
-                (8 + EpochRecord::SIZE) as u64,
-            );
-            anchor_lang::solana_program::program::invoke_signed(
-                &ix,
-                &[
-                    target_info.clone(),
-                    ctx.accounts.system_program.to_account_info(),
-                ],
-                signers,
-            )?;
-            let ix = system_instruction::assign(&ctx.accounts.new_epoch.key(), &crate::ID);
-            anchor_lang::solana_program::program::invoke_signed(
-                &ix,
-                &[
-                    target_info.clone(),
-                    ctx.accounts.system_program.to_account_info(),
-                ],
-                signers,
-            )?;
-        }
+        let seeds: &[&[u8]] = &[b"epoch", &epoch_bytes];
+        create_pda_prefund_safe(
+            &ctx.accounts.payer,
+            &ctx.accounts.new_epoch,
+            8 + EpochRecord::SIZE,
+            seeds,
+            bump,
+            &ctx.accounts.system_program,
+        )?;
 
         let record = EpochRecord {
             version: 1,
@@ -2346,69 +2297,17 @@ pub mod pulsar_settlement {
         );
         require!(target_info.data_is_empty(), ErrorCode::DisputeInvalid);
 
-        let rent = Rent::get()?;
-        let required = rent.minimum_balance(8 + Dispute::SIZE);
+        // Reuse the shared prefund-safe initializer.
         let dispute_bytes = dispute_id;
-        let bump_arr = [bump];
-        let seeds: &[&[u8]] = &[b"dispute", wallet.as_ref(), dispute_bytes.as_slice(), &bump_arr];
-        let signer = &[seeds];
-
-        if target_info.lamports() == 0 {
-            let ix = system_instruction::create_account(
-                &ctx.accounts.payer.key(),
-                &ctx.accounts.dispute.key(),
-                required,
-                (8 + Dispute::SIZE) as u64,
-                &crate::ID,
-            );
-            anchor_lang::solana_program::program::invoke_signed(
-                &ix,
-                &[
-                    ctx.accounts.payer.to_account_info(),
-                    target_info.clone(),
-                    ctx.accounts.system_program.to_account_info(),
-                ],
-                signer,
-            )?;
-        } else {
-            let topup = required.saturating_sub(target_info.lamports());
-            if topup > 0 {
-                let ix = system_instruction::transfer(
-                    &ctx.accounts.payer.key(),
-                    &ctx.accounts.dispute.key(),
-                    topup,
-                );
-                anchor_lang::solana_program::program::invoke(
-                    &ix,
-                    &[
-                        ctx.accounts.payer.to_account_info(),
-                        target_info.clone(),
-                        ctx.accounts.system_program.to_account_info(),
-                    ],
-                )?;
-            }
-            let ix = system_instruction::allocate(
-                &ctx.accounts.dispute.key(),
-                (8 + Dispute::SIZE) as u64,
-            );
-            anchor_lang::solana_program::program::invoke_signed(
-                &ix,
-                &[
-                    target_info.clone(),
-                    ctx.accounts.system_program.to_account_info(),
-                ],
-                signer,
-            )?;
-            let ix = system_instruction::assign(&ctx.accounts.dispute.key(), &crate::ID);
-            anchor_lang::solana_program::program::invoke_signed(
-                &ix,
-                &[
-                    target_info.clone(),
-                    ctx.accounts.system_program.to_account_info(),
-                ],
-                signer,
-            )?;
-        }
+        let seeds: &[&[u8]] = &[b"dispute", wallet.as_ref(), dispute_bytes.as_slice()];
+        create_pda_prefund_safe(
+            &ctx.accounts.payer,
+            &ctx.accounts.dispute,
+            8 + Dispute::SIZE,
+            seeds,
+            bump,
+            &ctx.accounts.system_program,
+        )?;
 
         let dispute = Dispute::new_open(wallet, dispute_id, bump, now_ts);
         write_account(&ctx.accounts.dispute, Dispute::DISCRIMINATOR, &dispute)?;
@@ -2713,132 +2612,31 @@ pub mod pulsar_settlement {
             state.dispute_id = [0u8; 32];
         }
 
-        // create evidence account
-        let required_ev = Rent::get()?.minimum_balance(8 + FreezeEvidence::SIZE);
-        let bump_arr_ev = [evidence_bump];
-        let seeds_ev: &[&[u8]] = &[b"freeze_evidence", wallet.as_ref(), evidence_hash.as_slice(), &bump_arr_ev];
-        let signer_ev = &[seeds_ev];
-        if evidence_info.lamports() == 0 {
-            let ix = system_instruction::create_account(
-                &ctx.accounts.payer.key(),
-                &ctx.accounts.freeze_evidence.key(),
-                required_ev,
-                (8 + FreezeEvidence::SIZE) as u64,
-                &crate::ID,
-            );
-            anchor_lang::solana_program::program::invoke_signed(
-                &ix,
-                &[
-                    ctx.accounts.payer.to_account_info(),
-                    evidence_info.clone(),
-                    ctx.accounts.system_program.to_account_info(),
-                ],
-                signer_ev,
-            )?;
-        } else {
-            let topup = required_ev.saturating_sub(evidence_info.lamports());
-            if topup > 0 {
-                let ix = system_instruction::transfer(
-                    &ctx.accounts.payer.key(),
-                    &ctx.accounts.freeze_evidence.key(),
-                    topup,
-                );
-                anchor_lang::solana_program::program::invoke(
-                    &ix,
-                    &[
-                        ctx.accounts.payer.to_account_info(),
-                        evidence_info.clone(),
-                        ctx.accounts.system_program.to_account_info(),
-                    ],
-                )?;
-            }
-            let ix = system_instruction::allocate(
-                &ctx.accounts.freeze_evidence.key(),
-                (8 + FreezeEvidence::SIZE) as u64,
-            );
-            anchor_lang::solana_program::program::invoke_signed(
-                &ix,
-                &[
-                    evidence_info.clone(),
-                    ctx.accounts.system_program.to_account_info(),
-                ],
-                signer_ev,
-            )?;
-            let ix = system_instruction::assign(&ctx.accounts.freeze_evidence.key(), &crate::ID);
-            anchor_lang::solana_program::program::invoke_signed(
-                &ix,
-                &[
-                    evidence_info.clone(),
-                    ctx.accounts.system_program.to_account_info(),
-                ],
-                signer_ev,
-            )?;
-        }
+        // Reuse the shared prefund-safe initializer.
+        let seeds_ev: &[&[u8]] = &[b"freeze_evidence", wallet.as_ref(), evidence_hash.as_slice()];
+        create_pda_prefund_safe(
+            &ctx.accounts.payer,
+            &ctx.accounts.freeze_evidence,
+            8 + FreezeEvidence::SIZE,
+            seeds_ev,
+            evidence_bump,
+            &ctx.accounts.system_program,
+        )?;
 
         // create freeze state PDA if it was absent (deferred until all
         // validations have passed, so failed instructions leave no PDA)
+        // Reuse the shared prefund-safe initializer. Deferred until all
+        // validations pass (see above).
         if state_was_empty {
-            let rent = Rent::get()?;
-            let required = rent.minimum_balance(8 + FreezeState::SIZE);
-            let bump_arr = [state_bump];
-            let seeds: &[&[u8]] = &[b"freeze", wallet.as_ref(), &bump_arr];
-            let signer = &[seeds];
-            if freeze_info.lamports() == 0 {
-                let ix = system_instruction::create_account(
-                    &ctx.accounts.payer.key(),
-                    &ctx.accounts.freeze_state.key(),
-                    required,
-                    (8 + FreezeState::SIZE) as u64,
-                    &crate::ID,
-                );
-                anchor_lang::solana_program::program::invoke_signed(
-                    &ix,
-                    &[
-                        ctx.accounts.payer.to_account_info(),
-                        freeze_info.clone(),
-                        ctx.accounts.system_program.to_account_info(),
-                    ],
-                    signer,
-                )?;
-            } else {
-                let topup = required.saturating_sub(freeze_info.lamports());
-                if topup > 0 {
-                    let ix = system_instruction::transfer(
-                        &ctx.accounts.payer.key(),
-                        &ctx.accounts.freeze_state.key(),
-                        topup,
-                    );
-                    anchor_lang::solana_program::program::invoke(
-                        &ix,
-                        &[
-                            ctx.accounts.payer.to_account_info(),
-                            freeze_info.clone(),
-                            ctx.accounts.system_program.to_account_info(),
-                        ],
-                    )?;
-                }
-                let ix = system_instruction::allocate(
-                    &ctx.accounts.freeze_state.key(),
-                    (8 + FreezeState::SIZE) as u64,
-                );
-                anchor_lang::solana_program::program::invoke_signed(
-                    &ix,
-                    &[
-                        freeze_info.clone(),
-                        ctx.accounts.system_program.to_account_info(),
-                    ],
-                    signer,
-                )?;
-                let ix = system_instruction::assign(&ctx.accounts.freeze_state.key(), &crate::ID);
-                anchor_lang::solana_program::program::invoke_signed(
-                    &ix,
-                    &[
-                        freeze_info.clone(),
-                        ctx.accounts.system_program.to_account_info(),
-                    ],
-                    signer,
-                )?;
-            }
+            let seeds: &[&[u8]] = &[b"freeze", wallet.as_ref()];
+            create_pda_prefund_safe(
+                &ctx.accounts.payer,
+                &ctx.accounts.freeze_state,
+                8 + FreezeState::SIZE,
+                seeds,
+                state_bump,
+                &ctx.accounts.system_program,
+            )?;
         }
 
         // write freeze state

@@ -6763,6 +6763,19 @@ describe("pulsar_settlement", () => {
     assert.equal(decodeCustom(val.err)?.name, "ProofInvalid");
   });
 
+  it("Phase2: wrong epoch (leaf_epoch != head) returns EpochNotLatest", async () => {
+    const w = Keypair.generate();
+    await fundPlayer(w, 100000);
+    const { epoch } = await anchorOne(w, 100000, 0, 1);
+    await setExitMode(true);
+    const rec = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
+    // Pass a wrong epoch (epoch+1) so leaf_epoch != head epoch.
+    const { tx } = await exitCall(w, { available: 100000, reserved: 0, seq: 1, epoch: epoch + 1, epochRecord: rec });
+    const val = await simulate(tx);
+    assert.isNotNull(val.err);
+    assert.equal(decodeCustom(val.err)?.name, "EpochNotLatest");
+  });
+
   it("Phase2: missing AccountState returns E46", async () => {
     const w = Keypair.generate();
     const { epoch } = await anchorOne(w, 100000, 0, 1);
@@ -6940,6 +6953,46 @@ describe("pulsar_settlement", () => {
     } catch (e) {
       // may already be open
     }
+  });
+
+  it("Phase2: stale leaf exit pays current available and preserves reserved (E40 branches)", async () => {
+    const w = Keypair.generate();
+    await fundPlayer(w, 100000);
+    await setAccountReserved(w.publicKey, 25000);
+    const { epoch } = await anchorOne(w, 100000, 25000, 1);
+    // Advance state to seq 2 by depositing more, so the anchored leaf becomes stale.
+    const ata = ataOf(w.publicKey);
+    await mintTo(conn, payer, mint, ata, payer, 50000);
+    const depIx = await (program.methods as any).deposit(new BN(50000)).accountsPartial({
+      wallet: w.publicKey,
+      config,
+      vault,
+      vaultAuthority,
+      source: ata,
+      mint,
+      tokenProgram: TOKEN_PROGRAM_ID,
+      accountState: pdaAccountState(w.publicKey),
+      systemProgram: SystemProgram.programId,
+      rent: SYSVAR_RENT_PUBKEY,
+    }).instruction();
+    const depTx = await compileV0([depIx], [w]);
+    for (const k of depIx.keys) if (k.pubkey.equals(w.publicKey)) k.isSigner = true;
+    await send(depTx);
+    const stMid = await fetchAccountState(pdaAccountState(w.publicKey));
+    assert.equal(stMid.seq.toNumber(), 2, "state advanced to seq 2");
+    assert.equal(stMid.available.toNumber(), 150000, "available includes deposit");
+    assert.equal(stMid.reserved.toNumber(), 25000, "reserved unchanged by deposit");
+    await setExitMode(true);
+    const rec = PublicKey.findProgramAddressSync([Buffer.from("epoch"), u64Buf(epoch)], program.programId)[0];
+    // Exit using the stale leaf (seq 1). Should pay current state.available and preserve reserved.
+    const { tx, claim } = await exitCall(w, { available: 100000, reserved: 25000, seq: 1, epoch, epochRecord: rec, destination: ataOf(w.publicKey) });
+    await send(tx);
+    const stAfter = await fetchAccountState(pdaAccountState(w.publicKey));
+    assert.equal(stAfter.available.toNumber(), 0, "available zeroed");
+    assert.equal(stAfter.reserved.toNumber(), 25000, "reserved preserved on stale exit");
+    assert.equal(stAfter.seq.toNumber(), 2, "seq unchanged on stale exit");
+    const clInfo = await conn.getAccountInfo(claim);
+    assert.isNotNull(clInfo, "claim created");
   });
 
   it("Phase2: duplicate exit claim returns E30", async () => {
