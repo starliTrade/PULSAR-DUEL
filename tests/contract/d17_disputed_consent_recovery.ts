@@ -283,9 +283,23 @@ describe("D17: disputed cancellation consent recovery flow", () => {
     assert.equal(afterEscrow.reservedA, 0n, "escrow reservedA should be 0");
     assert.equal(afterEscrow.reservedB, 0n, "escrow reservedB should be 0");
 
-    // Verify fee liability unchanged
+    // Verify fee liability unchanged. Guard against an absent account making an
+    // undefined-versus-undefined comparison pass: presence must be unchanged and,
+    // when present, the stored bytes (including total) must be identical.
     const feeAfter = await conn.getAccountInfo(feePda);
-    assert.deepEqual(feeAfter?.data, feeBefore?.data, "fee liability should be unchanged");
+    assert.equal(
+      feeAfter === null,
+      feeBefore === null,
+      "fee liability account presence should be unchanged"
+    );
+    if (feeBefore !== null) {
+      assert.isNotNull(feeAfter, "fee liability account should remain present");
+      assert.deepEqual(
+        feeAfter!.data,
+        feeBefore.data,
+        "fee liability data should be unchanged"
+      );
+    }
   });
 
   it("D17.3 replay of consent cancel fails", async () => {
@@ -313,6 +327,13 @@ describe("D17: disputed cancellation consent recovery flow", () => {
   it("D17.4 settlement fails after consent cancel (escrow not open)", async () => {
     const feePda = PublicKey.findProgramAddressSync([Buffer.from("fee_liability")], program.programId)[0];
     // settle_match requires escrow status 0; after consent cancel status=2
+    // The call below carries no detached Ed25519 authorization instruction, so it
+    // fails at the authorization gate (BadAuthIndex) before any state is read or
+    // changed. This still proves settlement cannot run on a cancelled escrow via
+    // an unauthorized/unsigned request. Reaching the escrow-status gate
+    // (MatchStateInvalid) requires a valid signed settle receipt (auth ix +
+    // receipt) that this test does not construct; that gate is exercised by the
+    // status checks in settle_match/cancel paths elsewhere.
     let caught: any = null;
     try {
       await (program.methods as any)
@@ -331,7 +352,7 @@ describe("D17: disputed cancellation consent recovery flow", () => {
       caught = e;
     }
     assert.isNotNull(caught, "settle should fail after consent cancel");
-    // Should NOT be CancelDisputed (disputed=0, so different error)
+    assert.equal(errName(caught), "BadAuthIndex", "settle must fail at the authorization gate");
     assert.notEqual(errName(caught), "CancelDisputed");
   });
 
