@@ -297,7 +297,7 @@ describe("pulsar_settlement", () => {
       for (const a of missing) lutAddressSet.add(a.toBase58());
       const deadline = Date.now() + 20000;
       while (Date.now() < deadline) {
-        const info = await conn.getAccountInfo(lut.key);
+        const info = await conn.getAccountInfo(lut.key, "confirmed");
         if (info) {
           const acc = new AddressLookupTableAccount({
             key: lut.key,
@@ -307,7 +307,7 @@ describe("pulsar_settlement", () => {
             acc.state.addresses.some((x) => x.equals(a))
           );
           if (hasAll && acc.isActive()) {
-            const cur = await conn.getSlot();
+            const cur = await conn.getSlot("confirmed");
             if (cur > acc.state.lastExtendedSlot + 1) {
               lut = acc;
               return;
@@ -947,7 +947,14 @@ describe("pulsar_settlement", () => {
   }
 
   async function sendRawAndWait(tx: VersionedTransaction) {
-    const sig = await conn.sendRawTransaction(tx.serialize(), {
+    const raw = tx.serialize();
+    const sim = await conn.simulateTransaction(tx, { sigVerify: false });
+    const simInfo = `len=${raw.length} lut=${JSON.stringify(
+      tx.message.addressTableLookups
+    )} simErr=${JSON.stringify(sim.value.err)} simLogs=${(sim.value.logs ?? [])
+      .slice(-3)
+      .join(" | ")}`;
+    const sig = await conn.sendRawTransaction(raw, {
       skipPreflight: true,
       maxRetries: 2,
     });
@@ -967,7 +974,7 @@ describe("pulsar_settlement", () => {
       }
       await sleep(250);
     }
-    assert.fail(`raw transaction not confirmed: ${sig}`);
+    assert.fail(`raw transaction not confirmed: ${sig} ${simInfo}`);
   }
 
   async function submitConcurrent(txs: VersionedTransaction[]) {
