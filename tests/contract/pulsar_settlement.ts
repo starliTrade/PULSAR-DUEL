@@ -228,7 +228,7 @@ describe("pulsar_settlement", () => {
     ixs: TransactionInstruction[],
     extraSigners: Keypair[] = []
   ): Promise<VersionedTransaction> {
-    const bh = await conn.getLatestBlockhash("confirmed");
+    const bh = await conn.getLatestBlockhash();
     const msg = new TransactionMessage({
       payerKey: payer.publicKey,
       recentBlockhash: bh.blockhash,
@@ -245,7 +245,7 @@ describe("pulsar_settlement", () => {
   ): Promise<string> {
     const tx = new Transaction().add(...ixs);
     tx.feePayer = payer.publicKey;
-    tx.recentBlockhash = (await conn.getLatestBlockhash("confirmed")).blockhash;
+    tx.recentBlockhash = (await conn.getLatestBlockhash()).blockhash;
     tx.sign(payer, ...extraSigners);
     const sig = await conn.sendRawTransaction(tx.serialize(), {
       skipPreflight: true,
