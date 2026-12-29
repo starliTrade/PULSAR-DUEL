@@ -2,7 +2,7 @@
 
 ## 1. Starting and ending HEAD
 - Starting HEAD: `4899e2e64f18e8ae61524a52c0006d5d78d35243` (CI run 72, success).
-- Ending HEAD: `a98945b82cc24a3d19d34905c0baef0051eb6dd0`.
+- Ending HEAD: `07528334397d23ec976530417c3d1e272df9116d`.
 
 ## 2. Changed-file list and diff summary
 - `programs/pulsar_settlement/src/lib.rs`: 306 lines changed (refactored 4 manual PDA paths to `create_pda_prefund_safe`; removed `payer != target` check with documented rationale).
