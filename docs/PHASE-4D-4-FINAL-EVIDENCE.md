@@ -83,7 +83,8 @@ CONDITIONAL PASS — all actionable code/test findings closed; D17/B10 and vault
 ## Pass 8 — D17.1 before/after state capture repair (2026-12-29)
 
 - Starting HEAD: `18607ec198c314ea85a5b405e6bca96cf88b5350`
-- Ending HEAD: `bfe03dc41b2f329a60975ddad2a5577d78c4e9b8` (verified exact CI run 52585928384)
+- Code-verified HEAD: `bfe03dc41b2f329a60975ddad2a5577d78c4e9b8` (CI run 52585928384, conclusion success, all 3 jobs success).
+- Documentation-only commits after the code-verified HEAD do not alter compiled code or tests.
 - Changed file: `tests/contract/d17_disputed_consent_recovery.ts` (D17.1 state capture fix).
 - Checks run: Rust unit tests `cargo test --lib` (22 passed); contract typecheck `tsc --noEmit -p tsconfig.contract.json` (passed); frontend typecheck `npm run typecheck` (passed); SBF test build `anchor build -- --features test-instructions` (passed); `git diff --check` (passed).
 - D17 integration test executed in CI on exact final HEAD `bfe03dc`: run id `52585928384`, conclusion success (Anchor contract tests success, Frontend build and tests success, Production build verification success).
