@@ -127,7 +127,7 @@ describe("unit5_reserved_funds", () => {
       .instruction();
     const tx = new anchor.web3.Transaction().add(ix);
     tx.feePayer = payer.publicKey;
-    tx.recentBlockhash = (await conn.getLatestBlockhash()).blockhash;
+    tx.recentBlockhash = (await conn.getLatestBlockhash("confirmed")).blockhash;
     tx.sign(payer, player);
     // mark player as signer
     for (const k of ix.keys) {
@@ -158,7 +158,7 @@ describe("unit5_reserved_funds", () => {
     }
     const tx = new anchor.web3.Transaction().add(ix);
     tx.feePayer = payer.publicKey;
-    tx.recentBlockhash = (await conn.getLatestBlockhash()).blockhash;
+    tx.recentBlockhash = (await conn.getLatestBlockhash("confirmed")).blockhash;
     tx.sign(payer, playerA, playerB);
     await provider.sendAndConfirm(tx);
     return escrow;

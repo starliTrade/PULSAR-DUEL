@@ -228,7 +228,7 @@ describe("pulsar_settlement", () => {
     ixs: TransactionInstruction[],
     extraSigners: Keypair[] = []
   ): Promise<VersionedTransaction> {
-    const bh = await conn.getLatestBlockhash();
+    const bh = await conn.getLatestBlockhash("confirmed");
     const msg = new TransactionMessage({
       payerKey: payer.publicKey,
       recentBlockhash: bh.blockhash,
@@ -245,7 +245,7 @@ describe("pulsar_settlement", () => {
   ): Promise<string> {
     const tx = new Transaction().add(...ixs);
     tx.feePayer = payer.publicKey;
-    tx.recentBlockhash = (await conn.getLatestBlockhash()).blockhash;
+    tx.recentBlockhash = (await conn.getLatestBlockhash("confirmed")).blockhash;
     tx.sign(payer, ...extraSigners);
     const sig = await conn.sendRawTransaction(tx.serialize(), {
       skipPreflight: true,
@@ -351,7 +351,7 @@ describe("pulsar_settlement", () => {
     const deadline = Date.now() + 20000;
     let active = false;
     while (Date.now() < deadline) {
-      const info = await conn.getAccountInfo(lutAddr);
+      const info = await conn.getAccountInfo(lutAddr, "confirmed");
       if (info) {
         const acc = new AddressLookupTableAccount({
           key: lutAddr,
@@ -958,7 +958,8 @@ describe("pulsar_settlement", () => {
       skipPreflight: true,
       maxRetries: 2,
     });
-    for (let i = 0; i < 60; i++) {
+    let lastSend = Date.now();
+    for (let i = 0; i < 120; i++) {
       const resp = await conn.getSignatureStatuses([sig], {
         searchTransactionHistory: true,
       });
@@ -971,6 +972,13 @@ describe("pulsar_settlement", () => {
       ) {
         const meta = await txMeta(sig);
         return { sig, meta, status: st };
+      }
+      // Resend periodically to combat dropped transactions under load.
+      if (Date.now() - lastSend > 2000) {
+        lastSend = Date.now();
+        conn
+          .sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 })
+          .catch(() => {});
       }
       await sleep(250);
     }
@@ -5884,7 +5892,7 @@ describe("pulsar_settlement", () => {
       .instruction();
     const tx = new Transaction().add(edIx, ix);
     tx.feePayer = txFeePayer.publicKey;
-    tx.recentBlockhash = (await conn.getLatestBlockhash()).blockhash;
+    tx.recentBlockhash = (await conn.getLatestBlockhash("confirmed")).blockhash;
     tx.sign(
       ...(txFeePayer.publicKey.equals(txPayer.publicKey)
         ? [txFeePayer]
