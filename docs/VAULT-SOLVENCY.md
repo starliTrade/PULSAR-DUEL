@@ -1,47 +1,54 @@
-# Vault Solvency Analysis
+# Vault Solvency Design (Live Aggregate)
 
-## Aggregate liabilities representation
-- `EpochRecord.total_liabilities` (u64) = sum of (available + reserved) across all wallets in that epoch's Merkle tree.
-- `FeeLiability` PDA accumulates fees owed to the protocol (separate from user liabilities).
-- `AccountState.available` + `AccountState.reserved` = per-wallet claim.
-- Vault USDC balance >= sum of all (available + reserved) + FeeLiability.amount (solvency invariant).
+## Current state (code)
+- `EpochHead.total_liabilities`: snapshot at anchor time (admin). NOT live. Do not use as current solvency proof.
+- `Config.fee_liabilities`: initialized to 0, never updated. Stale duplicate field (compatibility only). Live fee aggregate is `FeeLiability.total` (PDA), updated in settle_match.
+- `AccountState.available` + `reserved`: per-wallet, live.
+- Vault token balance: live (SPL token account).
 
-## Updates
-- Deposit: `available += amount`; `total_liabilities` increases by `amount` on next anchor. Vault receives `amount`.
-- Reserve (match): moves `available -> reserved` for both players; `total_liabilities` unchanged (sum preserved). Escrow created.
-- Settle: escrow consumed; payouts move reserved -> available per outcome; `total_liabilities` unchanged until next anchor.
-- Cancel (mutual): reserved -> available for both; `total_liabilities` unchanged.
-- Cancel (unilateral/timeout): reserved -> available for cancelling player per rules; `total_liabilities` unchanged.
-- Withdraw: `available -= amount`; vault pays `amount`; `total_liabilities` decreases on next anchor.
-- Emergency exit: pays `available` from vault; sets `available = 0`; `reserved` preserved. `total_liabilities` decreases by paid amount on next anchor.
-- Claim: prevents double-pay via Claim PDA (E30).
+## Live aggregate design
+Add a `LiabilityAggregate` PDA (or a live field in an existing aggregate PDA) tracking:
+- `total_user_liabilities: u64` = sum over all wallets of (available + reserved).
+- `total_fee_liabilities: u64` = mirror of FeeLiability.total (or reuse FeeLiability).
 
-## Solvency proof sketch
-- Invariant: `vault_balance >= sum_wallet(available+reserved) + fee_liability`.
-- Each transition preserves or increases the LHS relative to RHS:
-  - Deposit: LHS +amount, RHS +amount (after anchor). OK.
-  - Reserve: LHS unchanged, RHS unchanged (reclassification). OK.
-  - Settle/cancel: LHS unchanged, RHS unchanged (reclassification). OK.
-  - Withdraw: LHS -amount, RHS -amount (after anchor). OK, requires sufficient available (checked).
-  - Exit: LHS -payout, RHS -payout (available zeroed). OK, requires payout <= available.
-  - Fees: collected into FeeLiability; vault retains them; RHS includes fee_liability. OK.
-- No transition increases RHS without increasing LHS first (deposit) or reclassifying (reserve/settle/cancel).
+Update atomically on every financial transition:
 
-## Scalability
-- No unbounded account scans: solvency is checked per-wallet at exit/withdraw (available <= vault would require vault balance read, which is O(1) via token account).
-- Aggregate check is O(1): read `vault.amount` and compare to `total_liabilities` + `fee_liability` (both O(1) reads). A global solvency instruction can be added for auditors without scanning wallets.
-- Per-epoch `total_liabilities` is bounded by u64; overflow checked via checked_add.
+| Transition | total_user_liabilities | total_fee_liabilities | vault balance |
+|---|---|---|---|
+| deposit(amount) | +amount | unchanged | +amount |
+| withdraw(amount) | -amount | unchanged | -amount |
+| reserve match (per player, available->reserved) | unchanged (reclassification) | unchanged | unchanged |
+| settle (win) | unchanged (reserved->available, net 0) | +fee | unchanged (no token move) |
+| settle (draw/refund) | unchanged | unchanged | unchanged |
+| cancel consent | unchanged | unchanged | unchanged |
+| cancel unilateral finalize | unchanged | unchanged | unchanged |
+| emergency exit (payout) | -payout | unchanged | -payout |
+| fee sweep (future) | unchanged | -F | -F |
 
-## Proposed on-chain invariant (optional, additive)
-Add a `verify_solvency` permissionless instruction that:
-- Reads vault token balance.
-- Reads current epoch's `total_liabilities` + `FeeLiability.amount`.
-- Asserts `vault.amount >= total_liabilities + fee_liability`.
-- Emits `SolvencyChecked { vault, liabilities, fees, slot }`.
+Invariant: vault_balance >= total_user_liabilities + total_fee_liabilities.
 
-This is O(1) and does not require account scans.
+All updates use checked_add/checked_sub. On overflow, instruction fails (no partial write). Replay protection via seq/state transitions already present.
 
-## Status
-Analysis complete. Optional `verify_solvency` instruction not yet implemented; recommend adding as a follow-up audit tool.
+## Why not EpochHead snapshot
+EpochHead.total_liabilities is captured at anchor_epoch and reflects a historical Merkle root. Between anchors, deposits/withdrawals/exits change liabilities. Using it as current proof would be stale and could mask insolvency. Hence the live aggregate above.
+
+## Config.fee_liabilities
+Stale duplicate. Recommend deprecating (keep field for layout compat, always 0) and documenting FeeLiability.total as the live source. Removing the field would break the Config layout (version bump + migration). Not done in this remediation.
+
+## verify_solvency instruction
+Do not implement until the live aggregate above is in place. Then an O(1) permissionless instruction can assert vault_balance >= total_user_liabilities + total_fee_liabilities.
+
+## Mathematical proof sketch
+Let L = total_user_liabilities, F = total_fee_liabilities, V = vault balance.
+Invariant I: V >= L + F.
+Each transition updates (V, L, F) per the table with checked arithmetic, preserving I:
+- deposit: V'=V+a, L'=L+a => V'-L'-F' = V-L-F >= 0. OK.
+- withdraw: V'=V-a, L'=L-a (requires a <= available <= L) => same. OK.
+- exit: V'=V-p, L'=L-p (requires p <= available <= L) => same. OK.
+- settle win: V'=V, L'=L, F'=F+fee, but fee is taken from pool (reserved->available net 0 for users; fee moves from user pool to fee). Net L unchanged, F +fee. V unchanged. Since fee <= pool and pool was part of L already reserved, V covers. OK (requires pool already in V from prior deposits).
+- cancel: L unchanged (reserved->available), V unchanged. OK.
+- fee sweep: V'=V-F, F'=0? Actually F'=F-f, V'=V-f => V'-L'-F' = V-L-F. OK (requires f <= F and vault has it).
+
+No transition increases L or F without a corresponding V increase first (deposit) or reclassification (reserve/settle/cancel).
 " instructions">
-Vault solvency analysis.
+Live aggregate solvency design.

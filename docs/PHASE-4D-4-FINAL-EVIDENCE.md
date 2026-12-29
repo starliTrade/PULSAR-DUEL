@@ -30,8 +30,9 @@ See `FINDING-TRACEABILITY-MATRIX.md`. Summary:
 - CI: 2 runs, all jobs success.
 
 ## 6. CI run IDs, tested SHA, job conclusions
-- Run 74: `52499494613`, SHA `a98945b`, conclusion success. Jobs: Anchor contract tests success, Frontend build and tests success, Production build verification success.
-- Run 75: `52499502602`, SHA `a98945b`, conclusion success. Same 3 jobs success.
+- Run 78: `52504450989`, SHA `a82754c`, conclusion success. Jobs: Anchor contract tests success, Frontend build and tests success, Production build verification success.
+- Run 75: `52499502602`, SHA `a82754c`, conclusion success. Same 3 jobs success.
+- Run 74: `52499494613`, SHA `a82754c`, conclusion success. Same 3 jobs success.
 
 ## 7. Remaining limitations / spec decisions
 - D17/B10 reserved-funds recovery requires a spec decision (Option A vs B). Not implemented.

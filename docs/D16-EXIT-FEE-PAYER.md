@@ -24,7 +24,13 @@ Who pays SOL transaction fees for Emergency Exit? How is permissionless executio
 - `Phase2: invalid destination / mint rejected` (E09/E10).
 - `Phase2: payer is not added as signer beyond relayer` (A3).
 
+## Rent sponsorship (Exit)
+- Transaction fee (SOL): paid by the payer/relayer.
+- Claim PDA rent: funded by the payer/relayer via `create_pda_prefund_safe` (permanent; no reimbursement instruction exists).
+- No other account creation in Exit (AccountState and FreezeState must already exist; missing AccountState returns E46).
+- The payer is not reimbursed in tokens. No fee skim is added. Permanent Claim PDA rent is intentionally borne by the relayer.
+
 ## Status
-Resolved — no code change required beyond existing destination validation.
+Resolved — no code change required beyond existing destination validation and documented rent sponsorship.
 " instructions">
 D16 resolution doc.
