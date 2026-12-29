@@ -272,6 +272,57 @@ describe("pulsar_settlement", () => {
     throw new Error(`legacy tx not confirmed: ${sig}`);
   }
 
+  const lutAddressSet = new Set<string>();
+  let lutQueue: Promise<void> = Promise.resolve();
+
+  function ensureLutAddresses(addrs: PublicKey[]): Promise<void> {
+    const run = async () => {
+      if (!lut) return;
+      const missing: PublicKey[] = [];
+      for (const a of addrs) {
+        if (!lutAddressSet.has(a.toBase58())) missing.push(a);
+      }
+      if (missing.length === 0) return;
+      assert.isTrue(
+        lut.state.addresses.length + missing.length <= 256,
+        "lookup table capacity exceeded"
+      );
+      const extendIx = AddressLookupTableProgram.extendLookupTable({
+        lookupTable: lut.key,
+        authority: payer.publicKey,
+        payer: payer.publicKey,
+        addresses: missing,
+      });
+      await sendLegacy([extendIx]);
+      for (const a of missing) lutAddressSet.add(a.toBase58());
+      const deadline = Date.now() + 20000;
+      while (Date.now() < deadline) {
+        const info = await conn.getAccountInfo(lut.key);
+        if (info) {
+          const acc = new AddressLookupTableAccount({
+            key: lut.key,
+            state: AddressLookupTableAccount.deserialize(info.data),
+          });
+          const hasAll = missing.every((a) =>
+            acc.state.addresses.some((x) => x.equals(a))
+          );
+          if (hasAll && acc.isActive()) {
+            const cur = await conn.getSlot();
+            if (cur > acc.state.lastExtendedSlot + 1) {
+              lut = acc;
+              return;
+            }
+          }
+        }
+        await sleep(400);
+      }
+      throw new Error("lookup table extension did not become active");
+    };
+    const next = lutQueue.then(run, run);
+    lutQueue = next.catch(() => {});
+    return next;
+  }
+
   async function setupLookupTable() {
     const slot = await conn.getSlot();
     const [createIx, lutAddr] = AddressLookupTableProgram.createLookupTable({
@@ -323,6 +374,7 @@ describe("pulsar_settlement", () => {
       key: lutAddr,
       state: AddressLookupTableAccount.deserialize(info!.data),
     });
+    for (const a of lut.state.addresses) lutAddressSet.add(a.toBase58());
   }
 
   // ---------- helpers depending on suite state ----------
@@ -673,6 +725,9 @@ describe("pulsar_settlement", () => {
     const claim = overrides.claim ?? pdaClaim(kind, matchId, wallet);
     const matchSettlement = overrides.matchSettlement ?? pdaMs(matchId);
     const freezeState = overrides.freezeState ?? pdaFreeze(wallet);
+    // The withdraw transaction is close to the 1232-byte packet limit; keep
+    // the per-wallet FreezeState key in the lookup table so it fits.
+    await ensureLutAddresses([freezeState]);
     const ix = await program.methods
       .withdraw(authIxIndex)
       .accountsPartial({
@@ -1023,7 +1078,7 @@ describe("pulsar_settlement", () => {
     // A5: prefund the fixed FeeLiability PDA before the first settlement.
     const feePda = pdaFeeLiability();
     assert.isNull(await conn.getAccountInfo(feePda), "FeeLiability must not exist before first settlement");
-    await prefundPda(feePda, 1000);
+    await prefundPda(feePda);
     const feePre = await conn.getAccountInfo(feePda);
     assert.isNotNull(feePre);
     assert.equal(feePre!.owner.toBase58(), SystemProgram.programId.toBase58());
@@ -1948,7 +2003,7 @@ describe("pulsar_settlement", () => {
     const id1 = id(0xbd);
     const claimPda = pdaClaim(1, id1, W.publicKey);
     assert.isNull(await conn.getAccountInfo(claimPda));
-    await prefundPda(claimPda, 1000);
+    await prefundPda(claimPda);
     const preInfo = await conn.getAccountInfo(claimPda);
     assert.isNotNull(preInfo);
     assert.equal(preInfo!.owner.toBase58(), SystemProgram.programId.toBase58());
@@ -2013,7 +2068,7 @@ describe("pulsar_settlement", () => {
     const matchId = id(0xbe);
     const escrowPda = pdaMatchEscrow(matchId);
     assert.isNull(await conn.getAccountInfo(escrowPda));
-    await prefundPda(escrowPda, 1000);
+    await prefundPda(escrowPda);
     const preInfo = await conn.getAccountInfo(escrowPda);
     assert.isNotNull(preInfo);
     assert.equal(preInfo!.owner.toBase58(), SystemProgram.programId.toBase58());
@@ -2897,7 +2952,7 @@ describe("pulsar_settlement", () => {
     await send(tx);
   }
 
-  async function prefundPda(pk: PublicKey, lamports = 1000) {
+  async function prefundPda(pk: PublicKey, lamports = 1_000_000) {
     await send(
       await compileV0([
         SystemProgram.transfer({
@@ -2960,7 +3015,7 @@ describe("pulsar_settlement", () => {
     await mintTo(conn, payer, mint, ata, payer, 2_000_000);
     const asPda = pdaAccountState(U.publicKey);
     assert.isNull(await conn.getAccountInfo(asPda));
-    await prefundPda(asPda, 1000);
+    await prefundPda(asPda);
     const preInfo = await conn.getAccountInfo(asPda);
     assert.isNotNull(preInfo);
     assert.equal(preInfo!.owner.toBase58(), SystemProgram.programId.toBase58());
@@ -3642,7 +3697,8 @@ describe("pulsar_settlement", () => {
     const dest = ataOf(W.publicKey);
     const ix = await program.methods.withdraw(0).accountsPartial({
       payer: payer.publicKey, config, wallet: W.publicKey,
-      accountState: pdaAccountState(W.publicKey), claim: pdaClaim(1, wMatchId, W.publicKey),
+      accountState: pdaAccountState(W.publicKey), freezeState: pdaFreeze(W.publicKey),
+      claim: pdaClaim(1, wMatchId, W.publicKey),
       matchSettlement: pdaMs(wMatchId), vault, vaultAuthority: Keypair.generate().publicKey,
       destination: dest, mint, tokenProgram: TOKEN_PROGRAM_ID,
       systemProgram: SystemProgram.programId, rent: SYSVAR_RENT_PUBKEY,
@@ -6917,7 +6973,7 @@ describe("pulsar_settlement", () => {
     for (const k of ix.keys) {
       if (k.pubkey.equals(destKey)) k.isWritable = false;
     }
-    const tx = await compileV0([ix], [w]);
+    const tx = await compileV0([ix]);
     const vaultBefore = await tokenBal(vault);
     const destBefore = await tokenBal(ataOf(w.publicKey));
     const stBefore = await fetchAccountState(pdaAccountState(w.publicKey));
