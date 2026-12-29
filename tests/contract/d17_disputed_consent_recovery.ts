@@ -304,7 +304,8 @@ describe("D17: disputed cancellation consent recovery flow", () => {
             matchEscrow: pdaMatchEscrow(oldMatchId),
             systemProgram: SystemProgram.programId,
           })
-          .signers([playerA, playerB]),
+          .signers([playerA, playerB])
+          .rpc(),
       "MatchStateInvalid"
     );
   });
