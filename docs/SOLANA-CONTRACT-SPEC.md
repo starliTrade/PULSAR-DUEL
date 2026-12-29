@@ -2152,6 +2152,102 @@ Admin abuse limits:
 These five tests are mandatory. They extend Settlement AC-22 and AC-08. A test
 must assert the exact post-state, vault balance, claim existence and error.
 
+## 12.1 Authority threat model and deployment controls
+
+This subsection extends the Section 5.1 role list and the Section 12 control list.
+It records the external and privileged authorities that can affect financial
+execution, and the decisions that must be settled before any real-money
+deployment. No production code or authority configuration is changed here.
+
+### Solana program upgrade authority
+
+- Power: replace the entire program code and account layout assumptions.
+- On-chain enforcement: `initialize` requires the bootstrap authority to equal
+  the current ProgramData upgrade authority. After initialization the program
+  has no instruction that changes or checks the upgrade authority.
+- Threat: a compromised upgrade authority can replace all logic, including
+  accounting and payout rules, and can bypass every invariant in this spec.
+- Control: the upgrade authority must be an on-chain multisig with a timelock
+  (for example a standard multisig program). Membership, threshold and
+  timelock duration are open items. The target program is intended to be
+  immutable after audit.
+
+### Token mint freeze authority
+
+- Power: freeze any token account for the configured mint, including the
+  program vault and every user destination account.
+- Effect on vault availability: a frozen vault blocks `withdraw` and `exit`
+  token transfers even though the program logic succeeds up to the CPI. A
+  frozen destination blocks the same transfers. Deposits from a frozen source
+  also fail.
+- On-chain enforcement: none. The program does not check or record mint
+  freeze authority.
+- Control: before real money, either use a mint with no freeze authority, or
+  place the freeze authority under the same governance that controls the
+  program upgrade, with a documented freeze/unfreeze policy and monitoring.
+  The mint must remain the configured mint; changing it requires reinitialization.
+
+### Bootstrap authority
+
+- Power: at initialization only, sets the domain, signer set, admin set,
+  guardian, legal reviewers, timing parameters, vault and epoch head.
+- On-chain enforcement: must equal the ProgramData upgrade authority at init;
+  is added to the role set and must be pairwise disjoint from every other role.
+- After init: no on-chain power. The bootstrap authority is not stored as a
+  separate field; its only lasting effect is the initial role set.
+- Threat: if initialization is front-run or performed with weak keys, the
+  initial role set is compromised. Initialization must be performed by the
+  intended upgrade authority before any other transaction.
+
+### All privileged authorities that can affect financial execution
+
+| Authority | Can affect funds? | Scope |
+|---|---|---|
+| Threshold signers (2 of 3) | Indirectly, via signed receipts and anchors | `anchor_epoch`, `settle_match`, `withdraw` kind 1; cannot move USDC without a valid receipt and state transition |
+| Admins (3 of 5) | No direct fund movement | Pause/unpause, open exit mode, role rotation, timing changes; all timelocked |
+| Guardian | No direct fund movement | Pause, open exit mode early, apply R5 freeze |
+| Legal reviewer (primary or backup) | No direct fund movement | Sign R5 lift documents only |
+| Program upgrade authority | Yes, by replacing program code | External multisig + timelock; not a program instruction |
+| Token mint freeze authority | Yes, by freezing vault or destination accounts | External to the program; no on-chain record |
+| Bootstrap authority | Yes, only at init, by choosing the initial role set | Equals upgrade authority at init; no later power |
+| Relayer / fee payer | No | Pays SOL only; cannot redirect funds; destination is fixed |
+| Player wallet | Yes, for its own funds | Deposit, own dispute open/close, own withdrawal signature, exit claim |
+
+### Existing deployment and migration assumptions
+
+- The program is initialized once by the bootstrap authority; reinitialization
+  is rejected by the account existence checks.
+- Roles are pairwise disjoint and distinct at init and at every rotation.
+- The mint has 6 decimals and matches `config.mint` for the life of the
+  deployment.
+- The vault authority PDA is the only signer for vault transfers.
+- `EpochHead` starts at epoch 0 with `EMPTY_ROOT`; the first anchor creates
+  epoch 1.
+- Exit mode is one-way in v1; no instruction closes it.
+- The live liability aggregate is not activated; `verify_solvency` is not
+  implemented. Option A (fresh zero initialization) is the only sound path
+  for a new deployment. Options B and C require spec decisions and are not
+  approved.
+- `Config.fee_liabilities` is retained for layout compatibility and is not
+  the live fee source; `FeeLiability.total` is live.
+- Emergency Exit must remain available in any migration or upgrade path.
+
+### Controls that must be decided before a real-money deployment
+
+1. Upgrade authority multisig membership, threshold and timelock duration.
+2. Token mint choice and freeze-authority policy (revoked or governed).
+3. Bootstrap performer and the initial signer, admin, guardian and legal
+   reviewer key set, with custody and recovery procedures.
+4. Signer key custody, rotation schedule and overlap handling.
+5. Whether the live aggregate is activated, and if so under which migration
+   option (Option A recommended; B/C require spec decisions).
+6. Independent adjudicator body, selection, funding and interface for
+   disputed matches.
+7. Operator reserve and insolvency handling policy.
+8. R5 legal-hold runbook for the exit-mode case.
+9. Monitoring and alerting for anchor freshness, solvency and admin actions.
+10. Legal classification and licensing gate (SETTLEMENT-SPEC Section 13).
+
 ### T1. Normal withdrawal and emergency exit for one account
 
 Setup: state `(s, b)`, latest root leaf `(s, b)`, exit mode active, withdrawal

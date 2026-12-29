@@ -1,10 +1,18 @@
 import * as anchor from "@coral-xyz/anchor";
 import { Program } from "@coral-xyz/anchor";
 import type { PulsarSettlement } from "../../target/types/pulsar_settlement";
-import { Connection, Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
+import {
+  Connection,
+  Ed25519Program,
+  Keypair,
+  PublicKey,
+  SystemProgram,
+  TransactionInstruction,
+} from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID, createMint, createAssociatedTokenAccount, mintTo } from "@solana/spl-token";
 import { assert } from "chai";
 import { createHash } from "crypto";
+import { ed25519 } from "@noble/curves/ed25519";
 
 const BPF_LOADER_UPGRADEABLE_PROGRAM_ID = new PublicKey(
   "BPFLoaderUpgradeab1e11111111111111111111111"
@@ -101,6 +109,66 @@ async function expectFailure(fn: () => Promise<any>, expected?: string) {
   assert.isNotNull(caught, "expected failure");
   if (expected) assert.equal(errName(caught), expected);
   return caught;
+}
+
+function u64Buf(n: number | bigint): Buffer {
+  const b = Buffer.alloc(8);
+  b.writeBigUInt64LE(BigInt(n));
+  return b;
+}
+function i64Buf(n: number | bigint): Buffer {
+  const b = Buffer.alloc(8);
+  b.writeBigInt64LE(BigInt(n));
+  return b;
+}
+function buildEd25519Ix(
+  pubkeys: Uint8Array[],
+  message: Buffer,
+  sigs: Uint8Array[]
+): TransactionInstruction {
+  const num = sigs.length;
+  const headerSize = 2 + num * 14;
+  let cursor = headerSize;
+  const sigOffs: number[] = [];
+  const pkOffs: number[] = [];
+  for (let i = 0; i < num; i++) {
+    sigOffs.push(cursor);
+    cursor += 64;
+    pkOffs.push(cursor);
+    cursor += 32;
+  }
+  const msgOff = cursor;
+  const total = cursor + message.length;
+  const buf = Buffer.alloc(total);
+  buf[0] = num;
+  buf[1] = 0;
+  let o = 2;
+  for (let i = 0; i < num; i++) {
+    buf.writeUInt16LE(sigOffs[i], o);
+    o += 2;
+    buf.writeUInt16LE(0xffff, o);
+    o += 2;
+    buf.writeUInt16LE(pkOffs[i], o);
+    o += 2;
+    buf.writeUInt16LE(0xffff, o);
+    o += 2;
+    buf.writeUInt16LE(msgOff, o);
+    o += 2;
+    buf.writeUInt16LE(message.length, o);
+    o += 2;
+    buf.writeUInt16LE(0xffff, o);
+    o += 2;
+  }
+  for (let i = 0; i < num; i++) {
+    Buffer.from(sigs[i]).copy(buf, sigOffs[i]);
+    Buffer.from(pubkeys[i]).copy(buf, pkOffs[i]);
+  }
+  Buffer.from(message).copy(buf, msgOff);
+  return new TransactionInstruction({
+    keys: [],
+    programId: Ed25519Program.programId,
+    data: buf,
+  });
 }
 
 const STAKE = 1_000_000;
@@ -324,36 +392,125 @@ describe("D17: disputed cancellation consent recovery flow", () => {
     );
   });
 
-  it("D17.4 settlement fails after consent cancel (escrow not open)", async () => {
+  it("D17.4 settle_match with valid authorization rejected on cancelled escrow (MatchStateInvalid)", async () => {
     const feePda = PublicKey.findProgramAddressSync([Buffer.from("fee_liability")], program.programId)[0];
-    // settle_match requires escrow status 0; after consent cancel status=2
-    // The call below carries no detached Ed25519 authorization instruction, so it
-    // fails at the authorization gate (BadAuthIndex) before any state is read or
-    // changed. This still proves settlement cannot run on a cancelled escrow via
-    // an unauthorized/unsigned request. Reaching the escrow-status gate
-    // (MatchStateInvalid) requires a valid signed settle receipt (auth ix +
-    // receipt) that this test does not construct; that gate is exercised by the
-    // status checks in settle_match/cancel paths elsewhere.
+    const escrowPk = pdaMatchEscrow(oldMatchId);
+    const beforeEscrow = await fetchEscrow(escrowPk);
+    const beforeA = await fetchAccountState(pdaAccountState(playerA.publicKey));
+    const beforeB = await fetchAccountState(pdaAccountState(playerB.publicKey));
+    const feeBefore = await conn.getAccountInfo(feePda);
+
+    // Build a structurally valid settle receipt for the already-cancelled match.
+    // Result 2 (draw) keeps fee 0 and refunds stake to each player, which
+    // satisfies the economics checks that run before the escrow-status gate.
+    const now = Math.floor(Date.now() / 1000);
+    const receipt = Buffer.concat([
+      Buffer.from("pulsar-receipt-v1"),
+      Buffer.from([1]), // receipt_version
+      Buffer.from([0]), // kind = match payout
+      mint.toBuffer(),
+      oldMatchId,
+      playerA.publicKey.toBuffer(),
+      playerB.publicKey.toBuffer(),
+      u64Buf(STAKE),
+      Buffer.from([2]), // result = draw
+      u64Buf(0), // fee
+      u64Buf(1), // epoch
+      i64Buf(now),
+      i64Buf(now + 3600),
+      Buffer.alloc(16, 7), // nonce
+      Buffer.alloc(32, 3), // ruleset_hash (nonzero)
+      Buffer.alloc(32, 4), // transcript_hash (nonzero)
+      Buffer.from([2]), // payout count
+      playerA.publicKey.toBuffer(),
+      u64Buf(STAKE),
+      Buffer.from([2]), // reason = draw refund
+      playerB.publicKey.toBuffer(),
+      u64Buf(STAKE),
+      Buffer.from([2]),
+    ]);
+
+    const domain = Buffer.alloc(32, 1);
+    const msg = Buffer.concat([
+      Buffer.from("pulsar-settle-v1"),
+      program.programId.toBuffer(),
+      domain,
+      Buffer.from([receipt.length & 0xff, (receipt.length >> 8) & 0xff]),
+      receipt,
+      u64Buf(beforeA.seq),
+      u64Buf(beforeA.available),
+      u64Buf(beforeA.reserved),
+      u64Buf(beforeB.seq),
+      u64Buf(beforeB.available),
+      u64Buf(beforeB.reserved),
+    ]);
+
+    const keys = signers.slice(0, 2).map((k) => k.publicKey.toBytes());
+    const sigs = signers.slice(0, 2).map((k) =>
+      ed25519.sign(msg, k.secretKey.slice(0, 32))
+    );
+    const edIx = buildEd25519Ix(keys, msg, sigs);
+
+    const settleIx = await (program.methods as any)
+      .settleMatch(0)
+      .accountsPartial({
+        payer: payer.publicKey,
+        config,
+        accountStateA: pdaAccountState(playerA.publicKey),
+        accountStateB: pdaAccountState(playerB.publicKey),
+        matchEscrow: escrowPk,
+        feeLiability: feePda,
+        instructions: anchor.web3.SYSVAR_INSTRUCTIONS_PUBKEY,
+        systemProgram: SystemProgram.programId,
+      })
+      .instruction();
+
     let caught: any = null;
     try {
-      await (program.methods as any)
-        .settleMatch(0)
-        .accountsPartial({
-          payer: payer.publicKey,
-          config,
-          accountStateA: pdaAccountState(playerA.publicKey),
-          accountStateB: pdaAccountState(playerB.publicKey),
-          matchEscrow: pdaMatchEscrow(oldMatchId),
-          feeLiability: feePda,
-          instructions: anchor.web3.SYSVAR_INSTRUCTIONS_PUBKEY,
-        })
-        .rpc();
+      const tx = new anchor.web3.Transaction().add(edIx, settleIx);
+      await provider.sendAndConfirm(tx);
     } catch (e) {
       caught = e;
     }
     assert.isNotNull(caught, "settle should fail after consent cancel");
-    assert.equal(errName(caught), "BadAuthIndex", "settle must fail at the authorization gate");
+    assert.equal(errName(caught), "MatchStateInvalid", "settle must fail on cancelled escrow");
     assert.notEqual(errName(caught), "CancelDisputed");
+
+    // State preservation after the failed settlement attempt.
+    const afterEscrow = await fetchEscrow(escrowPk);
+    const afterA = await fetchAccountState(pdaAccountState(playerA.publicKey));
+    const afterB = await fetchAccountState(pdaAccountState(playerB.publicKey));
+    const feeAfter = await conn.getAccountInfo(feePda);
+
+    assert.equal(afterEscrow.version, beforeEscrow.version);
+    assert.equal(afterEscrow.bump, beforeEscrow.bump);
+    assert.deepEqual(afterEscrow.matchId, beforeEscrow.matchId);
+    assert.equal(afterEscrow.playerA.toBase58(), beforeEscrow.playerA.toBase58());
+    assert.equal(afterEscrow.playerB.toBase58(), beforeEscrow.playerB.toBase58());
+    assert.equal(afterEscrow.stake, beforeEscrow.stake);
+    assert.equal(afterEscrow.status, beforeEscrow.status);
+    assert.equal(afterEscrow.reservedA, beforeEscrow.reservedA);
+    assert.equal(afterEscrow.reservedB, beforeEscrow.reservedB);
+
+    assert.equal(afterA.version, beforeA.version);
+    assert.equal(afterA.bump, beforeA.bump);
+    assert.equal(afterA.wallet.toBase58(), beforeA.wallet.toBase58());
+    assert.equal(afterA.seq, beforeA.seq);
+    assert.equal(afterA.available, beforeA.available);
+    assert.equal(afterA.reserved, beforeA.reserved);
+
+    assert.equal(afterB.version, beforeB.version);
+    assert.equal(afterB.bump, beforeB.bump);
+    assert.equal(afterB.wallet.toBase58(), beforeB.wallet.toBase58());
+    assert.equal(afterB.seq, beforeB.seq);
+    assert.equal(afterB.available, beforeB.available);
+    assert.equal(afterB.reserved, beforeB.reserved);
+
+    assert.equal(feeAfter === null, feeBefore === null, "fee liability presence unchanged");
+    if (feeBefore !== null) {
+      assert.isNotNull(feeAfter, "fee liability account remains present");
+      assert.deepEqual(feeAfter!.data, feeBefore.data, "fee liability data unchanged");
+    }
   });
 
 });
