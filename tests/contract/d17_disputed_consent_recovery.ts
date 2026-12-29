@@ -188,7 +188,10 @@ describe("D17: disputed cancellation consent recovery flow", () => {
     assert.isNotNull(cancelPre);
     assert.equal(cancelPre!.disputed, 0);
 
-    // Challenge the request
+    // Capture balances before the challenge, then challenge, then capture after.
+    const asA0 = await fetchAccountState(pdaAccountState(playerA.publicKey));
+    const asB0 = await fetchAccountState(pdaAccountState(playerB.publicKey));
+
     await (program.methods as any)
       .disputeCancelMatch(Array.from(oldMatchId) as any)
       .accountsPartial({
@@ -205,15 +208,14 @@ describe("D17: disputed cancellation consent recovery flow", () => {
     assert.isNotNull(cancel);
     assert.equal(cancel!.disputed, 1, "disputed flag should be 1 after challenge");
 
-    // Reserved balances must be unchanged after dispute
-    const asA0 = await fetchAccountState(pdaAccountState(playerA.publicKey));
-    const asB0 = await fetchAccountState(pdaAccountState(playerB.publicKey));
     const asA1 = await fetchAccountState(pdaAccountState(playerA.publicKey));
     const asB1 = await fetchAccountState(pdaAccountState(playerB.publicKey));
     assert.equal(asA1.reserved, asA0.reserved, "reserved A unchanged after dispute");
     assert.equal(asB1.reserved, asB0.reserved, "reserved B unchanged after dispute");
     assert.equal(asA1.available, asA0.available, "available A unchanged after dispute");
     assert.equal(asB1.available, asB0.available, "available B unchanged after dispute");
+    assert.equal(asA1.seq, asA0.seq, "seq A unchanged after dispute");
+    assert.equal(asB1.seq, asB0.seq, "seq B unchanged after dispute");
   });
 
   it("D17.2 cancel_match_by_consent on disputed match decreases reserved, increases available, increments seq", async () => {
