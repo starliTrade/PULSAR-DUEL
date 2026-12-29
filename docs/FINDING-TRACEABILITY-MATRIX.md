@@ -31,7 +31,7 @@ Original finding IDs preserved. No renumbering.
 | M2 | payer != target check | ACCEPTED RISK | Removed; rationale in D16 doc. |
 | D16 | Exit fee payer and rent | RESOLVED | Doc: D16-EXIT-FEE-PAYER.md (updated with rent analysis). |
 | D17/B10 | Reserved funds recovery | UNRESOLVED | Needs spec decision. See D17-B10 doc. |
-| Vault solvency | Live aggregate design | PARTIAL | Analysis/design only; optional instruction not implemented. |
+| Vault solvency | Live aggregate design | PARTIAL | Analysis/design only; optional instruction not implemented; migration not implementation-ready (admin-attested initial sum). |
 | L1-L4 | Harness limitations | ACCEPTED RISK | Documented. |
 
 ## New tests added (this remediation)
@@ -42,5 +42,6 @@ Original finding IDs preserved. No renumbering.
 - Run 78: id 52504450989, SHA a82754c, conclusion success. Jobs: Anchor contract tests success, Frontend build and tests success, Production build verification success.
 - Run 75: id 52499502602, SHA a82754c, conclusion success (same 3 jobs).
 - Run 74: id 52499494613, SHA a82754c, conclusion success (same 3 jobs).
+- Documentation HEAD CI run: id 52509261312, SHA 9da3dea, conclusion success.
 " instructions">
 Corrected traceability matrix.
