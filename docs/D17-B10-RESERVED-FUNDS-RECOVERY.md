@@ -109,6 +109,19 @@ Recommendation: Option A, requiring a valid signed settlement receipt or explici
 - No release of reserved based solely on user assertion or incomplete Merkle proof.
 - No silent change to cancellation/settlement rules.
 
+## Cancellation request PDA lifecycle after consent cancellation
+
+After `cancel_match_by_consent` succeeds on a disputed (or non-disputed) match, the `MatchCancellation` PDA remains on-chain with its last state (including `disputed`). Inspection of all instructions that reference it:
+
+- `dispute_cancel_match` requires `disputed == 0`; a PDA with `disputed = 1` is permanently ineligible. No retry or re-dispute is possible.
+- `finalize_cancel_match` requires `disputed == 0`; permanently ineligible.
+- `request_cancel_match` requires the PDA to be absent (`CancelRequestExists` if present). Therefore a new request cannot be created for the same match while the PDA exists.
+- `settle_match` and `cancel_match_by_consent` do not reference the PDA at all.
+
+Consequence: the PDA becomes inert storage. It does not block settlement, consent cancellation, or any future operation on the match (the escrow is terminal at status 2). It only prevents a new unilateral cancellation request for a match that is already cancelled/settled. That is the desired behavior: a terminal match must not be re-opened for cancellation.
+
+Storage cost: one PDA (8 + MatchCancellation::SIZE bytes, rent-exempt) per cancelled match. No cleanup instruction is added because (a) the PDA is needed to prove the dispute history and to enforce the "no re-request" rule, (b) removing it would allow re-requesting cancellation on a terminal match, and (c) the rent is paid by the original requester/payer and is small relative to the stake. Cleanup would require a new instruction and a spec decision; not warranted by this analysis.
+
 ## Exact test names supporting claims
 
 - `challenge_lifecycle`:
@@ -129,5 +142,10 @@ Recommendation: Option A, requiring a valid signed settlement receipt or explici
   - `Settle: valid winner settlement`.
   - `Settle: draw refund`.
   - `Settle: duplicate settlement rejected (already terminal)`.
+- `d17_disputed_consent_recovery`:
+  - `D17.1 request_cancel_match and dispute_cancel_match sets disputed=1 with reserved unchanged` (real request + challenge; disputed becomes 1; reserved/available unchanged).
+  - `D17.2 cancel_match_by_consent on disputed match decreases reserved, increases available, increments seq` (consent cancel succeeds after disputed=1; reserved -stake, available +stake, seq +1 each, escrow status 2, fee liability unchanged).
+  - `D17.3 replay of consent cancel fails` (`MatchStateInvalid`).
+  - `D17.4 settlement fails after consent cancel (escrow not open)`.
 
-Note: no test exercises `cancel_match_by_consent` on a disputed match. Its availability after `disputed = 1` is inferred from source because it does not reference `cancel_request` or `disputed`.
+Note: availability of `cancel_match_by_consent` after `disputed = 1` is now proven by the executable integration test above, in addition to the source-level reasoning (it does not reference `cancel_request` or `disputed`).

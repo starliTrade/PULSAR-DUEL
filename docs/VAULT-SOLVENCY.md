@@ -224,6 +224,52 @@ Therefore, the aggregate design is NOT implementation-ready as a verifiable solv
 
 Conclusion: not implementation-ready pending a spec decision on the trust model. No financial code changes are made in this remediation.
 
+## Aggregate migration options comparison (A/B/C)
+
+The current proposal (admin-attested off-chain scan) is one of three options. This section compares them against the Maximum Freedom x Maximum Security principle: no silent withdrawal or exit freezes, verifiable accounting, recoverable state.
+
+### Option A — Fresh pre-production initialization
+
+- Preconditions: No real user funds or AccountState accounts exist yet (pre-launch or after a full reset with no liabilities). Aggregate totals start at zero.
+- Real funds / existing AccountState: None. Only possible before any user has deposited.
+- Completeness: Trivially complete — there is nothing to enumerate. L = 0, F = 0, V = 0 at start.
+- Concurrent operations: No concurrency risk because no operations are in flight before initialization. Deposits after activation update the aggregate atomically.
+- Emergency Exit: Available at all times; no freeze needed.
+- Rollback / recovery: Trivial — reinitialize or redeploy; no migration state to undo.
+- Governance / signers: Bootstrap authority only (single deployer) for initialization; no M-of-N needed.
+- Operational risks: None for accounting. Product risk: only viable before launch or after a verified zero-liability reset.
+- Verdict: The only option that is cryptographically and operationally sound without trust assumptions. Recommended for any new deployment.
+
+### Option B — Migration of existing liabilities via verifiable snapshot
+
+- Preconditions: Existing AccountState accounts and possibly real funds exist. A defensible completeness mechanism must be proven.
+- Real funds / existing AccountState: Yes, both exist. L and F must reflect them.
+- Completeness: Requires a mechanism that proves every AccountState PDA is counted. Candidates: (1) a known registry of wallets (none exists today); (2) a per-account migration flag with lazy counting (O(N) total, not O(1) per instruction, unacceptable for verify_solvency); (3) an on-chain Merkle root of all AccountState PDAs committed by an auditor with lazy inclusion proofs (not O(1)). None is proven sound and O(1) today.
+- Concurrent operations: Any in-flight deposit/withdraw/reserve/settle/cancel/exit during migration changes L, V, or both, creating gaps between snapshot and reality. Requires a freeze (blocks Emergency Exit) or a reconciliation pass.
+- Emergency Exit: Blocked during migration if a freeze is used (violates Maximum Freedom x Maximum Security). If not blocked, concurrent exits create gaps.
+- Rollback / recovery: Hard — partial migration state, partial aggregate, partial freeze. Requires careful abort logic and a known-good checkpoint.
+- Governance / signers: M-of-N admin for freeze/commit/activate; auditor for Merkle root if used.
+- Operational risks: High. Stale snapshot, missed accounts, double counting, concurrent gaps, freeze-induced deadlock.
+- Verdict: Not proven safe today. Requires a spec decision on the completeness mechanism and on whether a freeze is acceptable (it is not, per product principle).
+
+### Option C — Admin-attested off-chain migration (current proposal)
+
+- Preconditions: Existing AccountState accounts and real funds exist. M-of-N admin freeze, off-chain RPC scan, M-of-N commit and activate.
+- Real funds / existing AccountState: Yes.
+- Completeness: NOT cryptographically proven. Depends on off-chain enumeration of all AccountState PDAs. Missed accounts understate L; double counts or races overstate L. No on-chain proof of completeness.
+- Concurrent operations: Blocked by migration_mode (freeze). All financial instructions reject with MigrationInProgress. This makes Emergency Exit unavailable during migration.
+- Emergency Exit: Blocked during migration. This violates the Maximum Freedom x Maximum Security principle (no silent withdrawal or exit freezes). Classified as a product-level blocker, not just an implementation detail.
+- Rollback / recovery: abort_migration before activation resets totals to 0 and unfreezes. Safe only if no financial instruction ran during migration (guaranteed by freeze).
+- Governance / signers: M-of-N admin for freeze, commit, activate, abort. Off-chain tool operator trusted for scan correctness.
+- Operational risks: Trust assumption on admin attestation; missed/double-counted accounts; freeze-induced deadlock; no cryptographic proof.
+- Verdict: Explicitly a trust assumption, not a cryptographic proof. Not implementation-ready unless the spec accepts (a) an admin-attested initial sum and (b) a temporary Emergency Exit freeze. Both are spec decisions. The current code makes no changes.
+
+### Recommendation
+
+- For any new deployment with no real liabilities: use Option A (fresh initialization at zero). No trust assumption, no freeze, no migration.
+- For an existing deployment with real liabilities: neither Option B nor Option C is proven safe today. Option C is the only one with a concrete design, but it requires two spec decisions: (1) accept admin-attested initial sum as a trust assumption, and (2) accept a temporary Emergency Exit freeze during migration. If either is rejected, the protocol must either stay on the EpochHead snapshot (stale, not recommended) or design a new completeness mechanism (Option B candidate) before any aggregate-based solvency check is enforced.
+- Until a spec decision is made, `verify_solvency` is not implemented and the aggregate is not activated. No financial code changes are made in this remediation.
+
 ## Test coverage (exact names)
 
 - Winning settlement fee: `Win: payout succeeds, state/claim/settlement written, replay fails E30` (checks `FeeLiability.total == FEE`).

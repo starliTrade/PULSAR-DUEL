@@ -37,11 +37,16 @@ Original finding IDs preserved. No renumbering.
 ## New tests added (this remediation)
 - `Phase2: stale leaf exit pays current available and preserves reserved (E40 branches)` — pulsar_settlement.ts
 - `Phase2: wrong epoch (leaf_epoch != head) returns EpochNotLatest` — pulsar_settlement.ts
+- `D17.1 request_cancel_match and dispute_cancel_match sets disputed=1 with reserved unchanged` — d17_disputed_consent_recovery.ts
+- `D17.2 cancel_match_by_consent on disputed match decreases reserved, increases available, increments seq` — d17_disputed_consent_recovery.ts
+- `D17.3 replay of consent cancel fails` — d17_disputed_consent_recovery.ts
+- `D17.4 settlement fails after consent cancel (escrow not open)` — d17_disputed_consent_recovery.ts
 
 ## CI evidence
 - Run 78: id 52504450989, SHA a82754c, conclusion success. Jobs: Anchor contract tests success, Frontend build and tests success, Production build verification success.
 - Run 75: id 52499502602, SHA a82754c, conclusion success (same 3 jobs).
 - Run 74: id 52499494613, SHA a82754c, conclusion success (same 3 jobs).
 - Documentation HEAD CI run: id 52509261312, SHA 9da3dea, conclusion success.
+- Current PR HEAD (observed by independent review): 595e4d8a1145fc0b8a093e91591a8ca8b7593dae (documentation commit identical to local working tree changes from prior pass).
 " instructions">
 Corrected traceability matrix.

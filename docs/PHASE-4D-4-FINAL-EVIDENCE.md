@@ -3,7 +3,8 @@
 ## 1. Starting and ending HEAD
 
 - Starting HEAD: `4899e2e64f18e8ae61524a52c0006d5d78d35243` (CI run 72, success).
-- Ending HEAD: `9da3dea3bbebd46594d64eef258f4b0a8b387938`.
+- Ending HEAD: `595e4d8a1145fc0b8a093e91591a8ca8b7593dae` (fast-forwarded from `9da3dea`; the documentation commit `595e4d8` is byte-identical to the prior local working-tree changes).
+- Prior report claimed unchanged HEAD `9da3dea`; that was inaccurate. The prior remediation pass committed the same four documentation files as `595e4d8` and pushed them to origin, then reset the local HEAD to `9da3dea`, leaving the changes unstaged. This pass fast-forwards to `595e4d8` and adds the D17 integration test plus this evidence update.
 
 ## 2. Changed-file list and diff summary
 
@@ -20,12 +21,13 @@ Documentation reconciliation (commits 0752833, 9da3dea, pushed):
 - `docs/FINDING-TRACEABILITY-MATRIX.md`: original IDs and meanings restored; CI evidence.
 - `docs/PHASE-4D-4-FINAL-EVIDENCE.md`: this report.
 
-This reconciliation pass (documentation only, no contract code changes):
+This reconciliation pass (documentation + one integration test, no financial rule changes):
 
-- `docs/VAULT-SOLVENCY.md`: corrected mathematics and migration design.
-- `docs/D17-B10-RESERVED-FUNDS-RECOVERY.md`: D17 reconciliation.
-- `docs/FINDING-TRACEABILITY-MATRIX.md`: disposition and CI updates.
-- `docs/PHASE-4D-4-FINAL-EVIDENCE.md`: HEAD and CI corrections.
+- `docs/VAULT-SOLVENCY.md`: corrected mathematics and migration design; A/B/C aggregate migration comparison.
+- `docs/D17-B10-RESERVED-FUNDS-RECOVERY.md`: D17 reconciliation; new D17 test names.
+- `docs/FINDING-TRACEABILITY-MATRIX.md`: disposition, CI updates, new test names.
+- `docs/PHASE-4D-4-FINAL-EVIDENCE.md`: HEAD and CI corrections; new test names.
+- `tests/contract/d17_disputed_consent_recovery.ts`: new executable integration test (D17.1-D17.4).
 
 ## 3. Finding dispositions
 
@@ -41,6 +43,10 @@ See `FINDING-TRACEABILITY-MATRIX.md`. Summary:
 
 - `Phase2: stale leaf exit pays current available and preserves reserved (E40 branches)` — stale leaf (seq < state.seq) pays current state.available, zeroes available, preserves reserved and seq.
 - `Phase2: wrong epoch (leaf_epoch != head) returns EpochNotLatest` — epoch mismatch rejected.
+- `D17.1 request_cancel_match and dispute_cancel_match sets disputed=1 with reserved unchanged` — real request + challenge; disputed becomes 1; reserved/available unchanged.
+- `D17.2 cancel_match_by_consent on disputed match decreases reserved, increases available, increments seq` — consent cancel succeeds after disputed=1; reserved -stake, available +stake, seq +1 each, escrow status 2, fee liability unchanged.
+- `D17.3 replay of consent cancel fails` — replay rejected with `MatchStateInvalid`.
+- `D17.4 settlement fails after consent cancel (escrow not open)` — settle rejected after cancellation.
 - Existing tests cover: exact payout of current available, reserved preservation, 4 prefunded PDA paths, backup reviewer R5 release, guardian as R5 applicant, invalid side bits, rollback/replay.
 
 ## 5. Full test results
@@ -62,7 +68,7 @@ Documentation HEAD CI:
 
 - Run id `52509261312`, SHA `9da3dea`, conclusion success.
 
-Code was tested at SHA `a82754c`, not at `9da3dea`. The documentation-only changes in `9da3dea` do not alter compiled code, but no code tests ran on `9da3dea`.
+Code was tested at SHA `a82754c`, not at `595e4d8`. The documentation-only changes in `595e4d8` do not alter compiled code, but no code tests ran on `595e4d8`. The new D17 integration test in `d17_disputed_consent_recovery.ts` has not yet been executed; it will run in the next CI pass on this branch.
 
 ## 7. Remaining limitations / spec decisions
 
