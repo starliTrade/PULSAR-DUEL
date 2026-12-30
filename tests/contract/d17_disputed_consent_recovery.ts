@@ -103,6 +103,69 @@ function errName(e: any): string | undefined {
     undefined
   );
 }
+function errorLogs(e: any): string[] {
+  const candidates = [
+    e?.transactionLogs,
+    e?.logs,
+    e?.transactionError?.logs,
+    e?.error?.logs,
+    e?.error?.transactionLogs,
+  ];
+  for (const c of candidates) {
+    if (Array.isArray(c)) return c.map((v) => String(v));
+    if (typeof c === "string") return c.split("\n");
+  }
+  return [];
+}
+function idlErrorCode(name: string): number | undefined {
+  const errors = ((program as any)?.idl?.errors ?? []) as { code: number; name: string }[];
+  return errors.find((e) => e.name === name)?.code;
+}
+function idlErrorName(code: number): string | undefined {
+  const errors = ((program as any)?.idl?.errors ?? []) as { code: number; name: string }[];
+  return errors.find((e) => e.code === code)?.name;
+}
+type ObservedProgramError = {
+  name?: string;
+  code?: number;
+  customCode?: number;
+  instructionIndex?: number;
+  logs: string[];
+  detail: string;
+};
+function observeProgramError(e: any): ObservedProgramError {
+  const logs = errorLogs(e);
+  const detail = [
+    `constructor=${e?.constructor?.name ?? typeof e}`,
+    `message=${String(e?.message ?? "")}`,
+    `transactionMessage=${String(e?.transactionError?.message ?? e?.transactionMessage ?? "")}`,
+    `name=${String(e?.name ?? "")}`,
+    `logs=${logs.join("\n")}`,
+  ].join("\n");
+  const text = [
+    logs.join("\n"),
+    String(e?.message ?? ""),
+    String(e?.transactionError?.message ?? e?.transactionMessage ?? ""),
+  ].join("\n");
+  const anchor = text.match(/Error Code:\s*(\w+)\.\s*Error Number:\s*(\d+)/);
+  const custom = text.match(/custom program error: 0x([0-9a-fA-F]+)/);
+  const ix = text.match(/Error processing Instruction (\d+)/);
+  const customCode = custom ? parseInt(custom[1], 16) : undefined;
+  const directName = errName(e);
+  const name =
+    directName ??
+    anchor?.[1] ??
+    (customCode !== undefined ? idlErrorName(customCode) : undefined);
+  const code = anchor ? Number(anchor[2]) : customCode;
+  return {
+    name,
+    code,
+    customCode,
+    instructionIndex: ix ? Number(ix[1]) : undefined,
+    logs,
+    detail,
+  };
+}
 async function expectFailure(fn: () => Promise<any>, expected?: string) {
   let caught: any = null;
   try { await fn(); } catch (e) { caught = e; }
@@ -473,8 +536,44 @@ describe("D17: disputed cancellation consent recovery flow", () => {
       caught = e;
     }
     assert.isNotNull(caught, "settle should fail after consent cancel");
-    assert.equal(errName(caught), "MatchStateInvalid", "settle must fail on cancelled escrow");
-    assert.notEqual(errName(caught), "CancelDisputed");
+    const observed = observeProgramError(caught);
+    const expectedCode = idlErrorCode("MatchStateInvalid");
+    assert.isNumber(
+      expectedCode,
+      `IDL must define MatchStateInvalid. observed:\n${observed.detail}`
+    );
+    assert.equal(
+      observed.name,
+      "MatchStateInvalid",
+      `settle must fail with MatchStateInvalid on cancelled escrow. observed:\n${observed.detail}`
+    );
+    assert.equal(
+      observed.code,
+      expectedCode,
+      `settle error code must be MatchStateInvalid (${expectedCode}). observed:\n${observed.detail}`
+    );
+    if (observed.customCode !== undefined) {
+      assert.equal(
+        observed.customCode,
+        expectedCode,
+        `custom program error must be MatchStateInvalid (${expectedCode}). observed:\n${observed.detail}`
+      );
+    }
+    if (observed.logs.length > 0) {
+      assert.include(
+        observed.logs.join("\n"),
+        `custom program error: 0x${expectedCode!.toString(16)}`,
+        `program logs must show MatchStateInvalid custom error. observed:\n${observed.detail}`
+      );
+    }
+    if (observed.instructionIndex !== undefined) {
+      assert.equal(
+        observed.instructionIndex,
+        1,
+        `settle_match instruction 1 must fail after Ed25519 instruction 0 succeeds. observed:\n${observed.detail}`
+      );
+    }
+    assert.notEqual(observed.name, "CancelDisputed");
 
     // State preservation after the failed settlement attempt.
     const afterEscrow = await fetchEscrow(escrowPk);
