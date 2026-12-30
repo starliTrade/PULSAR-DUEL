@@ -1,0 +1,22 @@
+[toolchain]
+package_manager = "npm"
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+pulsar_settlement = "3UfkM42kEKmuKG4fnPXQExaT3MipqNoA58FLX1wQPGaG"
+
+[registry]
+url = "https://api.apr.dev"
+
+[provider]
+cluster = "localnet"
+wallet = "~/.config/solana/id.json"
+
+[scripts]
+test = "npx ts-mocha -p ./tsconfig.contract.json -t 1000000 tests/contract/**/*.ts"
+
+[workspace]
+members = ["programs/*"]

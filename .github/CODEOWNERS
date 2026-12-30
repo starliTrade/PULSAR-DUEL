@@ -1,0 +1,7 @@
+# Default owner for all repository files.
+* @starliTrade
+
+# Settlement contract and tests require the repository administrator.
+/programs/ @starliTrade
+/tests/contract/ @starliTrade
+/.github/workflows/ @starliTrade

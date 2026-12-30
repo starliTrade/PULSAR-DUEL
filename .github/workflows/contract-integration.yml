@@ -1,0 +1,405 @@
+name: Contract Integration (AccountState v2)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - "freebuff/a15535db1bcb9f90f34f30d5"
+      - "verify/phase-4d-4-audit"
+  pull_request:
+    branches:
+      - main
+      - "verify/phase-4d-4-audit"
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    name: Anchor contract tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.cargo
+      RUSTUP_HOME: ${{ github.workspace }}/.rustup
+      SOLANA_PATH: ${{ github.workspace }}/.solana
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libssl-dev libudev-dev pkg-config zlib1g-dev \
+            llvm clang cmake make libprotobuf-dev protobuf-compiler \
+            libclang-dev build-essential
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: "1.100.1"
+
+      - name: Install Solana/Agave CLI (pinned 4.4.2)
+        run: |
+          curl -sSfL https://release.anza.xyz/v4.4.2/install | sh
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+
+      - name: Install Anchor CLI (pinned 0.31.1)
+        run: |
+          cargo install --git https://github.com/coral-xyz/anchor anchor-cli --tag v0.31.1 --locked
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Run Rust unit tests
+        working-directory: programs/pulsar_settlement
+        run: cargo test --lib
+
+      - name: Create test wallet
+        run: |
+          mkdir -p "$HOME/.config/solana"
+          node <<'NODE'
+          const fs = require('fs');
+          const { generateKeyPairSync } = require('crypto');
+          const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+          const privateDer = privateKey.export({ type: 'pkcs8', format: 'der' });
+          const publicDer = publicKey.export({ type: 'spki', format: 'der' });
+          const seed = privateDer.slice(-32);
+          const pub = publicDer.slice(-32);
+          fs.writeFileSync(process.env.HOME + '/.config/solana/id.json', JSON.stringify([...seed, ...pub]));
+          NODE
+
+      - name: Build Anchor program (SBF, test features)
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          anchor build -- --features test-instructions
+
+      - name: TypeScript contract typecheck
+        run: ./node_modules/.bin/tsc --noEmit -p tsconfig.contract.json
+
+      - name: Start local validator with fixtures
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          rm -rf test-ledger
+          solana-test-validator --reset --ledger test-ledger \
+            --upgradeable-program 3UfkM42kEKmuKG4fnPXQExaT3MipqNoA58FLX1wQPGaG target/deploy/pulsar_settlement.so "$HOME/.config/solana/id.json" \
+            --account-dir tests/contract/fixtures \
+            > validator.log 2>&1 &
+          echo $! > validator.pid
+          for i in $(seq 1 60); do
+            if solana cluster-version --url http://127.0.0.1:8899 >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          solana cluster-version --url http://127.0.0.1:8899
+
+      - name: Run initialize security tests (pass 1)
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          export ANCHOR_PROVIDER_URL=http://127.0.0.1:8899
+          export ANCHOR_WALLET="$HOME/.config/solana/id.json"
+          npx ts-mocha -p ./tsconfig.contract.json -t 1000000 tests/contract/initialize_security.ts
+
+      - name: Stop local validator
+        if: always()
+        run: |
+          if [ -f validator.pid ]; then kill $(cat validator.pid) 2>/dev/null || true; fi
+          for i in $(seq 1 30); do
+            if ! kill -0 $(cat validator.pid) 2>/dev/null; then break; fi
+            sleep 1
+          done
+          kill -9 $(cat validator.pid) 2>/dev/null || true
+          pkill -f solana-test-validator 2>/dev/null || true
+          sleep 5
+          rm -f validator.pid
+
+      - name: Start local validator with fixtures (pass 2)
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          pkill -f solana-test-validator 2>/dev/null || true
+          sleep 5
+          rm -rf test-ledger
+          solana-test-validator --reset --ledger test-ledger \
+            --upgradeable-program 3UfkM42kEKmuKG4fnPXQExaT3MipqNoA58FLX1wQPGaG target/deploy/pulsar_settlement.so "$HOME/.config/solana/id.json" \
+            --account-dir tests/contract/fixtures \
+            > validator.log 2>&1 &
+          echo $! > validator.pid
+          for i in $(seq 1 60); do
+            if solana cluster-version --url http://127.0.0.1:8899 >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          solana cluster-version --url http://127.0.0.1:8899
+
+      - name: Run pulsar settlement tests (pass 2)
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          export ANCHOR_PROVIDER_URL=http://127.0.0.1:8899
+          export ANCHOR_WALLET="$HOME/.config/solana/id.json"
+          npx ts-mocha -p ./tsconfig.contract.json -t 1000000 tests/contract/pulsar_settlement.ts
+
+      - name: Stop local validator (pass 2)
+        if: always()
+        run: |
+          if [ -f validator.pid ]; then kill $(cat validator.pid) 2>/dev/null || true; fi
+          wait $(cat validator.pid) 2>/dev/null || true
+
+      - name: Start local validator with fixtures (pass 3)
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          pkill -f solana-test-validator 2>/dev/null || true
+          sleep 5
+          rm -rf test-ledger
+          solana-test-validator --reset --ledger test-ledger \
+            --upgradeable-program 3UfkM42kEKmuKG4fnPXQExaT3MipqNoA58FLX1wQPGaG target/deploy/pulsar_settlement.so "$HOME/.config/solana/id.json" \
+            --account-dir tests/contract/fixtures \
+            > validator.log 2>&1 &
+          echo $! > validator.pid
+          for i in $(seq 1 60); do
+            if solana cluster-version --url http://127.0.0.1:8899 >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          solana cluster-version --url http://127.0.0.1:8899
+
+      - name: Run freeze lifecycle tests (pass 3)
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          export ANCHOR_PROVIDER_URL=http://127.0.0.1:8899
+          export ANCHOR_WALLET="$HOME/.config/solana/id.json"
+          npx ts-mocha -p ./tsconfig.contract.json -t 1000000 tests/contract/freeze_lifecycle.ts
+
+      - name: Stop local validator (pass 3)
+        if: always()
+        run: |
+          if [ -f validator.pid ]; then kill $(cat validator.pid) 2>/dev/null || true; fi
+          wait $(cat validator.pid) 2>/dev/null || true
+
+      - name: Start local validator with fixtures (pass 4)
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          pkill -f solana-test-validator 2>/dev/null || true
+          sleep 5
+          rm -rf test-ledger
+          solana-test-validator --reset --ledger test-ledger \
+            --upgradeable-program 3UfkM42kEKmuKG4fnPXQExaT3MipqNoA58FLX1wQPGaG target/deploy/pulsar_settlement.so "$HOME/.config/solana/id.json" \
+            --account-dir tests/contract/fixtures \
+            > validator.log 2>&1 &
+          echo $! > validator.pid
+          for i in $(seq 1 60); do
+            if solana cluster-version --url http://127.0.0.1:8899 >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          solana cluster-version --url http://127.0.0.1:8899
+
+      - name: Run dispute lifecycle tests (pass 4)
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          export ANCHOR_PROVIDER_URL=http://127.0.0.1:8899
+          export ANCHOR_WALLET="$HOME/.config/solana/id.json"
+          npx ts-mocha -p ./tsconfig.contract.json -t 1000000 tests/contract/dispute_lifecycle.ts
+
+      - name: Stop local validator (pass 4)
+        if: always()
+        run: |
+          if [ -f validator.pid ]; then kill $(cat validator.pid) 2>/dev/null || true; fi
+          wait $(cat validator.pid) 2>/dev/null || true
+
+      - name: Start local validator with fixtures (pass 5)
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          pkill -f solana-test-validator 2>/dev/null || true
+          sleep 5
+          rm -rf test-ledger
+          solana-test-validator --reset --ledger test-ledger \
+            --upgradeable-program 3UfkM42kEKmuKG4fnPXQExaT3MipqNoA58FLX1wQPGaG target/deploy/pulsar_settlement.so "$HOME/.config/solana/id.json" \
+            --account-dir tests/contract/fixtures \
+            > validator.log 2>&1 &
+          echo $! > validator.pid
+          for i in $(seq 1 60); do
+            if solana cluster-version --url http://127.0.0.1:8899 >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          solana cluster-version --url http://127.0.0.1:8899
+
+      - name: Guard unit5 suite non-empty
+        run: |
+          test "$(grep -c 'it(' tests/contract/unit5_reserved_funds.ts)" -ge 1
+
+      - name: Run unit5 reserved funds tests (pass 5)
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          export ANCHOR_PROVIDER_URL=http://127.0.0.1:8899
+          export ANCHOR_WALLET="$HOME/.config/solana/id.json"
+          npx ts-mocha -p ./tsconfig.contract.json -t 1000000 tests/contract/unit5_reserved_funds.ts
+
+      - name: Stop local validator (pass 5)
+        if: always()
+        run: |
+          if [ -f validator.pid ]; then kill $(cat validator.pid) 2>/dev/null || true; fi
+          wait $(cat validator.pid) 2>/dev/null || true
+
+      - name: Start local validator with fixtures (pass 6)
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          pkill -f solana-test-validator 2>/dev/null || true
+          sleep 5
+          rm -rf test-ledger
+          solana-test-validator --reset --ledger test-ledger \
+            --upgradeable-program 3UfkM42kEKmuKG4fnPXQExaT3MipqNoA58FLX1wQPGaG target/deploy/pulsar_settlement.so "$HOME/.config/solana/id.json" \
+            --account-dir tests/contract/fixtures \
+            > validator.log 2>&1 &
+          echo $! > validator.pid
+          for i in $(seq 1 60); do
+            if solana cluster-version --url http://127.0.0.1:8899 >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          solana cluster-version --url http://127.0.0.1:8899
+
+      - name: Guard challenge suite non-empty
+        run: |
+          test "$(grep -c 'it(' tests/contract/challenge_lifecycle.ts)" -ge 1
+
+      - name: Run challenge lifecycle tests (pass 6)
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          export ANCHOR_PROVIDER_URL=http://127.0.0.1:8899
+          export ANCHOR_WALLET="$HOME/.config/solana/id.json"
+          npx ts-mocha -p ./tsconfig.contract.json -t 1000000 tests/contract/challenge_lifecycle.ts
+
+      - name: Stop local validator (pass 6)
+        if: always()
+        run: |
+          if [ -f validator.pid ]; then kill $(cat validator.pid) 2>/dev/null || true; fi
+          wait $(cat validator.pid) 2>/dev/null || true
+
+      - name: Start local validator with fixtures (pass 7)
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          pkill -f solana-test-validator 2>/dev/null || true
+          sleep 5
+          rm -rf test-ledger
+          solana-test-validator --reset --ledger test-ledger \
+            --upgradeable-program 3UfkM42kEKmuKG4fnPXQExaT3MipqNoA58FLX1wQPGaG target/deploy/pulsar_settlement.so "$HOME/.config/solana/id.json" \
+            --account-dir tests/contract/fixtures \
+            > validator.log 2>&1 &
+          echo $! > validator.pid
+          for i in $(seq 1 60); do
+            if solana cluster-version --url http://127.0.0.1:8899 >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          solana cluster-version --url http://127.0.0.1:8899
+
+      - name: Guard D17 suite non-empty
+        run: |
+          test "$(grep -c 'it(' tests/contract/d17_disputed_consent_recovery.ts)" -ge 1
+
+      - name: Run D17 disputed consent recovery tests (pass 7)
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          export ANCHOR_PROVIDER_URL=http://127.0.0.1:8899
+          export ANCHOR_WALLET="$HOME/.config/solana/id.json"
+          npx ts-mocha -p ./tsconfig.contract.json -t 1000000 tests/contract/d17_disputed_consent_recovery.ts
+
+      - name: Stop local validator (pass 7)
+        if: always()
+        run: |
+          if [ -f validator.pid ]; then kill $(cat validator.pid) 2>/dev/null || true; fi
+          wait $(cat validator.pid) 2>/dev/null || true
+
+      - name: Upload validator/program artifacts info
+        if: always()
+        run: |
+          ls -la target/deploy || true
+          sha256sum target/deploy/pulsar_settlement.so || true
+          tail -50 validator.log 2>/dev/null || true
+
+  production-build:
+    name: Production build verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.cargo
+      RUSTUP_HOME: ${{ github.workspace }}/.rustup
+      SOLANA_PATH: ${{ github.workspace }}/.solana
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libssl-dev libudev-dev pkg-config zlib1g-dev \
+            llvm clang cmake make libprotobuf-dev protobuf-compiler \
+            libclang-dev build-essential
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: "1.100.1"
+
+      - name: Install Solana/Agave CLI (pinned 4.4.2)
+        run: |
+          curl -sSfL https://release.anza.xyz/v4.4.2/install | sh
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+
+      - name: Install Anchor CLI (pinned 0.31.1)
+        run: |
+          cargo install --git https://github.com/coral-xyz/anchor anchor-cli --tag v0.31.1 --locked
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Run Rust unit tests (production features)
+        working-directory: programs/pulsar_settlement
+        run: cargo test --lib
+
+      - name: Build Anchor program (SBF, production features)
+        run: |
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$CARGO_HOME/bin:$PATH"
+          anchor build
+
+      - name: Verify production build excludes test-only instructions
+        run: bash scripts/verify-production-build.sh
+
+  frontend:
+    name: Frontend build and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Typecheck frontend
+        run: npm run typecheck
+
+      - name: Run frontend unit tests
+        run: npm run test:unit
+
+      - name: Production frontend build
+        run: npm run build:production
