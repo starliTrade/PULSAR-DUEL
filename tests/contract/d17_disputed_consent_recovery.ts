@@ -117,14 +117,6 @@ function errorLogs(e: any): string[] {
   }
   return [];
 }
-function idlErrorCode(name: string): number | undefined {
-  const errors = ((program as any)?.idl?.errors ?? []) as { code: number; name: string }[];
-  return errors.find((e) => e.name === name)?.code;
-}
-function idlErrorName(code: number): string | undefined {
-  const errors = ((program as any)?.idl?.errors ?? []) as { code: number; name: string }[];
-  return errors.find((e) => e.code === code)?.name;
-}
 type ObservedProgramError = {
   name?: string;
   code?: number;
@@ -152,10 +144,7 @@ function observeProgramError(e: any): ObservedProgramError {
   const ix = text.match(/Error processing Instruction (\d+)/);
   const customCode = custom ? parseInt(custom[1], 16) : undefined;
   const directName = errName(e);
-  const name =
-    directName ??
-    anchor?.[1] ??
-    (customCode !== undefined ? idlErrorName(customCode) : undefined);
+  const name = directName ?? anchor?.[1];
   const code = anchor ? Number(anchor[2]) : customCode;
   return {
     name,
@@ -235,6 +224,8 @@ function buildEd25519Ix(
 }
 
 const STAKE = 1_000_000;
+// MatchStateInvalid is error 6052 in target/idl/pulsar_settlement.json (0x17a4).
+const MATCH_STATE_INVALID_CODE = 6052;
 const oldMatchId = Buffer.alloc(32, 0xd0);
 const disputedMatchId = Buffer.alloc(32, 0xe0);
 
@@ -537,11 +528,6 @@ describe("D17: disputed cancellation consent recovery flow", () => {
     }
     assert.isNotNull(caught, "settle should fail after consent cancel");
     const observed = observeProgramError(caught);
-    const expectedCode = idlErrorCode("MatchStateInvalid");
-    assert.isNumber(
-      expectedCode,
-      `IDL must define MatchStateInvalid. observed:\n${observed.detail}`
-    );
     assert.equal(
       observed.name,
       "MatchStateInvalid",
@@ -549,20 +535,20 @@ describe("D17: disputed cancellation consent recovery flow", () => {
     );
     assert.equal(
       observed.code,
-      expectedCode,
-      `settle error code must be MatchStateInvalid (${expectedCode}). observed:\n${observed.detail}`
+      MATCH_STATE_INVALID_CODE,
+      `settle error code must be MatchStateInvalid (${MATCH_STATE_INVALID_CODE}). observed:\n${observed.detail}`
     );
     if (observed.customCode !== undefined) {
       assert.equal(
         observed.customCode,
-        expectedCode,
-        `custom program error must be MatchStateInvalid (${expectedCode}). observed:\n${observed.detail}`
+        MATCH_STATE_INVALID_CODE,
+        `custom program error must be MatchStateInvalid (${MATCH_STATE_INVALID_CODE}). observed:\n${observed.detail}`
       );
     }
     if (observed.logs.length > 0) {
       assert.include(
         observed.logs.join("\n"),
-        `custom program error: 0x${expectedCode!.toString(16)}`,
+        `custom program error: 0x${MATCH_STATE_INVALID_CODE.toString(16)}`,
         `program logs must show MatchStateInvalid custom error. observed:\n${observed.detail}`
       );
     }
